@@ -1,4 +1,4 @@
-All sound files were downloaded from https://freesound.org.
+All sound files were downloaded from https://freesound.org, except `menu_music.mp3` (generated, see below).
 
 ## Game assets (in this folder)
 
@@ -8,6 +8,8 @@ All sound files were downloaded from https://freesound.org.
 | dirt_driving.ogg | 268175__gis_sweden__gravel1_kilanasan_sweden.wav | Transcoded whole (no trim; 2.56s, 44.1 kHz stereo) from the source WAV (1411 kbps PCM) to Vorbis OGG (~355 kbps, 452 KB → 114 KB). Looped while any wheel is on grass, with speed-driven volume/pitch, via `car_controller.gd`. |
 | tire_screech.wav | 71737__audible-edge__chrysler-lhs-tire-squeal-02-04-25-2009.wav | Cut the first real tyre squeal (4.05–4.78s — a clear ~1 kHz tonal squeal), mono 44.1 kHz, +6 dB gain (~-16 dB mean / -2.6 dB peak), 10 ms edge fades for a click-free loop. Played as the looping tyre-screech via `car_controller.gd`. |
 | impact.wav | 682371__pnmcarrierailfan__car-crash-elements-sideswipe-01.mp3 | Trimmed to the impact body (0–0.78s, the tail was silent), mono 44.1 kHz, loudness-normalised down from the original 0 dB clipping to a game-safe level (peak ~-4 dB). Played as the crash one-shot via `car_controller.gd`. |
+
+`menu_music.mp3` is **AI-generated, not from freesound.org**: an instrumental synthwave track made locally with the YuE2 3B (bf16) model in ComfyUI (workflow: `tools/comfy/yue2_menu_music.json`, seed 20261216). Prompt: "Instrumental, no vocals, no singing. Laid-back driving synthwave for a racing game main menu, 100 BPM, …" (full text in the workflow). Post-processed with ffmpeg: loudness-normalised to about -17 LUFS (peak -1.5 dBFS), 0.3 s fade-in / 2.5 s fade-out, 44.1 kHz stereo MP3 (~167 kbps, 90 s), all metadata stripped. Looped by the title screen's `Music` player (`scenes/title_screen.tscn`).
 
 `tire_screech.wav` is looped at runtime (`AudioStreamWAV.LOOP_FORWARD`); `impact.wav`
 is a one-shot. Both are WAV rather than OGG because this ffmpeg build lacks a
