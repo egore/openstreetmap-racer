@@ -159,6 +159,14 @@ var _camera_rest_transform := Transform3D.IDENTITY
 ## the FOV above this and relaxes back to it when slow.
 var _camera_rest_fov: float = 70.0
 
+## The chase pivot tracks the car's position but has its own world-space yaw.
+var _camera_pivot_offset := Vector3.ZERO
+var _camera_yaw := 0.0
+var _camera_yaw_velocity := 0.0
+const _CAMERA_YAW_DECAY := 5.0
+const _CAMERA_YAW_SWING := 6.0
+const _CAMERA_YAW_STIFFNESS := _CAMERA_YAW_DECAY ** 2 + _CAMERA_YAW_SWING ** 2
+
 ## Trauma added for a crash, scaled by the crash's severity. A gentle bump adds a
 ## little; a full-speed head-on adds a lot (clamped inside CameraShake to 1.0).
 const _CRASH_TRAUMA_PER_KMH := 0.012
@@ -321,7 +329,7 @@ func teleport(at: Vector3, forward: Vector3) -> void:
 	_was_airborne = false
 	_camera_shake.trauma = 0.0
 	if camera_pivot != null:
-		camera_pivot.global_basis = Basis.looking_at(flat, Vector3.UP)
+		_snap_camera_pivot()
 
 
 ## Start a fresh score, e.g. at the start of a timed run.
@@ -362,6 +370,11 @@ func _ready() -> void:
 	if camera != null:
 		_camera_rest_transform = camera.transform
 		_camera_rest_fov = camera.fov
+	if camera_pivot != null:
+		_camera_pivot_offset = camera_pivot.position
+		# Otherwise the chassis turns the pivot before the spring can trail it.
+		camera_pivot.top_level = true
+		_snap_camera_pivot()
 
 
 func _cache_wheel_mesh_rotations() -> void:
@@ -868,14 +881,39 @@ func _sync_wheel_mesh(wheel: VehicleWheel3D, wheel_mesh: Node3D) -> void:
 	wheel_mesh.global_basis = wheel_global.basis.orthonormalized() * spin
 
 
-func _update_camera_pivot(delta: float) -> void:
-	var flat_forward := Vector3(global_transform.basis.z.x, 0.0, global_transform.basis.z.z)
-	if flat_forward.length_squared() < 0.001:
-		return
+func _camera_target_yaw() -> float:
+	var forward := global_basis.z
+	if Vector2(forward.x, forward.z).length_squared() < 0.001:
+		return _camera_yaw
+	return atan2(forward.x, forward.z)
 
-	flat_forward = flat_forward.normalized()
-	var target_basis := Basis.looking_at(flat_forward, Vector3.UP)
-	camera_pivot.global_basis = camera_pivot.global_basis.slerp(target_basis, clamp(delta * 6.0, 0.0, 1.0))
+
+func _snap_camera_pivot() -> void:
+	_camera_yaw = _camera_target_yaw()
+	_camera_yaw_velocity = 0.0
+	_place_camera_pivot()
+
+
+func _update_camera_pivot(delta: float) -> void:
+	var target := _camera_target_yaw()
+	var error := angle_difference(target, _camera_yaw)
+	# Solve the underdamped spring for this step so catch-up and overshoot don't
+	# depend on the physics tick rate. Carry angular velocity through the turn.
+	var decay := exp(-_CAMERA_YAW_DECAY * delta)
+	var cosine := cos(_CAMERA_YAW_SWING * delta)
+	var sine := sin(_CAMERA_YAW_SWING * delta) / _CAMERA_YAW_SWING
+	var next_error := decay * (error * cosine
+		+ (_camera_yaw_velocity + _CAMERA_YAW_DECAY * error) * sine)
+	_camera_yaw_velocity = decay * (_camera_yaw_velocity * (cosine - _CAMERA_YAW_DECAY * sine)
+		- _CAMERA_YAW_STIFFNESS * error * sine)
+	_camera_yaw = wrapf(target + next_error, -PI, PI)
+	_place_camera_pivot()
+
+
+func _place_camera_pivot() -> void:
+	# The camera looks along -Z, whereas the car's nose is +Z.
+	camera_pivot.global_transform = Transform3D(
+		Basis(Vector3.UP, _camera_yaw + PI), global_transform * _camera_pivot_offset)
 
 
 ## Layer the shake and the speed FOV-kick onto the camera each frame, on top of

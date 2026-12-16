@@ -66,8 +66,10 @@ func _make_car() -> CarController:
 
 	var pivot := Node3D.new()
 	pivot.name = "CameraPivot"
+	pivot.position = Vector3(0.0, 2.0, 0.0)
 	var cam := Camera3D.new()
 	cam.name = "Camera3D"
+	cam.position = Vector3(0.0, 3.0, 8.0)
 	pivot.add_child(cam)
 	car.add_child(pivot)
 
@@ -329,6 +331,33 @@ func test_assist_state_stays_settled_when_coasting() -> void:
 		.is_equal_approx(0.0, 0.05)
 
 
+func _chase_heading_error(car: CarController) -> float:
+	return (-car.camera_pivot.global_basis.z).signed_angle_to(car.global_basis.z, Vector3.UP)
+
+
+func test_chase_camera_trails_a_sharp_turn_then_overshoots_and_settles() -> void:
+	var car := _make_car()
+	_spawn(car)
+	# Turn through the yaw wrap to also exercise the short route around ±PI.
+	var start_yaw := deg_to_rad(150.0)
+	car.teleport(Vector3.ZERO, Vector3.BACK.rotated(Vector3.UP, start_yaw))
+	for i in range(1, 31):
+		car.global_basis = Basis(Vector3.UP, start_yaw + deg_to_rad(3.0 * i))
+		car._physics_process(STEP)
+
+	assert_float(_chase_heading_error(car)).is_greater(deg_to_rad(10.0))
+	assert_float(_chase_heading_error(car)).is_less(deg_to_rad(45.0))
+
+	var peak_overshoot := 0.0
+	for i in 90:
+		car._physics_process(STEP)
+		peak_overshoot = maxf(peak_overshoot, -_chase_heading_error(car))
+
+	assert_float(peak_overshoot).is_greater(deg_to_rad(0.5))
+	assert_float(peak_overshoot).is_less(deg_to_rad(8.0))
+	assert_float(_chase_heading_error(car)).is_equal_approx(0.0, deg_to_rad(0.2))
+
+
 # ─── Recovery ────────────────────────────────────────────────────────────────
 
 func test_recover_rights_a_flipped_car_and_stops_it() -> void:
@@ -352,6 +381,9 @@ func test_recover_returns_to_a_remembered_safe_point_facing_its_heading() -> voi
 	_spawn(car)
 	car.teleport(Vector3(10, 0, 20), Vector3.LEFT)
 	car.remember_safe_point()
+	car.global_basis = Basis.IDENTITY
+	for i in 10:
+		car._physics_process(STEP)
 	car.global_transform = Transform3D(Basis(Vector3.FORWARD, PI * 0.5), Vector3(50, 0, 50))
 
 	car.recover()
@@ -360,3 +392,9 @@ func test_recover_returns_to_a_remembered_safe_point_facing_its_heading() -> voi
 	assert_float(car.global_position.z).is_equal_approx(20.0, 0.001)
 	# The nose is +Z in the car's frame.
 	assert_vector(car.global_transform.basis.z).is_equal_approx(Vector3.LEFT, Vector3.ONE * 0.001)
+	var camera_offset := Vector3(8.0, 5.0, 0.0)
+	assert_vector(car.camera.global_position - car.global_position) \
+		.is_equal_approx(camera_offset, Vector3.ONE * 0.001)
+	# Angular momentum from before recovery must not pull the camera back out of line.
+	car._physics_process(STEP)
+	assert_float(_chase_heading_error(car)).is_equal_approx(0.0, 0.001)

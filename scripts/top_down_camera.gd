@@ -6,8 +6,7 @@ extends Camera3D
 ## Two of the game's three camera modes are instances of this script; the third
 ## is the car's perspective chase camera ($Car/CameraPivot/Camera3D):
 ##
-##   chase       perspective, parented to a pivot that yaws to follow the car's
-##               heading, so the world appears to rotate around a static car.
+##   chase       perspective, with a spring-lagged orbit behind the car.
 ##   isometric   this script at pitch 35.264 with follow_heading OFF: a fixed
 ##               three-quarter view, world-aligned, so the car turns beneath a
 ##               map that never moves.

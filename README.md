@@ -234,7 +234,7 @@ OSMRACER_TRACE=1 OSMRACER_TRACE_MS=10 godot --path . -s tools/perf_bench.gd    #
 
 | Mode | Projection | Framing |
 | --- | --- | --- |
-| **Chase** | Perspective, 70° FOV | Mounted on a pivot that yaws to follow the car's heading, so the world turns around a static car. Gets the speed FOV-kick and the crash shake. |
+| **Chase** | Perspective, 70° FOV | Trails the car through turns, with a slight overshoot before settling behind it after a sharp turn. Gets the speed FOV-kick and the crash shake. |
 | **Isometric** | Orthogonal, 80 m slice | True-isometric 35.264° three-quarter view, **world-aligned** — north stays up and the car turns beneath a map that never moves. |
 | **Top-down** | Orthogonal, 120 m slice | Straight down at 90°, **locked to the car's heading** so the nose always points up the screen and the world sweeps around it. Wider than the isometric view because a straight-down camera loses the horizon and needs the extra frame to see the road ahead. |
 
