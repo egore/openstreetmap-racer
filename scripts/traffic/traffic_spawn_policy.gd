@@ -39,7 +39,7 @@ static func select_active_roads(
 
 	var in_range: Array[TrafficRoadNetwork.Road] = []
 	for road: TrafficRoadNetwork.Road in roads:
-		if _road_in_range(road, center, radius):
+		if TrafficRoadNetwork.carries_traffic(road) and _road_in_range(road, center, radius):
 			in_range.append(road)
 
 	# Widest first: arterials get their cars before residential side streets when

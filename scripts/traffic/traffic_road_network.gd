@@ -52,6 +52,11 @@ class Road:
 	## untagged. Shown to the player as they drive onto the street.
 	var name: String = ""
 	var ref: String = ""
+	## Legal speed in m/s, from the `maxspeed` tag or else the highway class.
+	var speed_limit: float = 8.3
+	## Part of a roundabout / circular junction: circulating traffic has priority
+	## over cars entering it.
+	var roundabout: bool = false
 
 ## Highway classes we let AI cars drive on. Footways, cycleways, steps, etc. are
 ## excluded — pedestrians/bikes aren't modelled and a block-car on a 1 m path
@@ -92,6 +97,30 @@ const ROAD_WIDTHS := {
 	"unclassified": 5.0,
 }
 const DEFAULT_WIDTH := 4.0
+
+## Typical urban speed limit per highway class, km/h, used when a way carries no
+## (parseable) `maxspeed` tag.
+const SPEED_LIMITS_KMH := {
+	"motorway": 100.0,
+	"motorway_link": 60.0,
+	"trunk": 80.0,
+	"trunk_link": 50.0,
+	"primary": 60.0,
+	"primary_link": 40.0,
+	"secondary": 50.0,
+	"secondary_link": 40.0,
+	"tertiary": 50.0,
+	"tertiary_link": 40.0,
+	"residential": 30.0,
+	"unclassified": 30.0,
+	"living_street": 15.0,
+	"service": 20.0,
+}
+const DEFAULT_SPEED_KMH := 30.0
+## A two-way road narrower than this can't take two oncoming cars side by side
+## without them overlapping, so traffic keeps off it. One-way roads are exempt:
+## their single stream uses the whole width.
+const MIN_TWO_WAY_WIDTH := 4.4
 
 ## One AI car per this many meters of a single-lane road, scaled up by how many
 ## lanes the width implies. Tuned so a ~200 m residential street carries a car or
@@ -298,6 +327,25 @@ static func is_drivable(highway_type: String) -> bool:
 	return DRIVABLE_TYPES.has(highway_type)
 
 
+## Whether AI cars should use this road: wide enough for the traffic it implies.
+static func carries_traffic(road: Road) -> bool:
+	return road.one_way or road.width >= MIN_TWO_WAY_WIDTH
+
+
+## Speed limit (m/s) of a way: its `maxspeed` tag ("50", "50 km/h", "30 mph") when
+## it parses to something sensible, otherwise the typical limit for its class.
+static func speed_limit_for(tags: Dictionary, highway_type: String) -> float:
+	var kmh: float = SPEED_LIMITS_KMH.get(highway_type, DEFAULT_SPEED_KMH)
+	var raw := String(tags.get("maxspeed", "")).strip_edges().to_lower()
+	if raw == "walk":
+		kmh = 7.0
+	elif raw != "":
+		var value := raw.to_float()
+		if value > 0.0:
+			kmh = value * 1.609 if raw.ends_with("mph") else value
+	return clampf(kmh, 5.0, 130.0) / 3.6
+
+
 ## The road for a given segment id, or null if it isn't in the network. The
 ## parameter is the unique per-segment id (Road.segment_id), which is what the
 ## car carries as its current_way_id(); it is *not* the OSM way id.
@@ -331,7 +379,7 @@ func next_road(road: Road, exiting_at_end: bool, rng: RandomNumberGenerator) -> 
 	# entered from its start_node (you can't drive it backwards).
 	var options: Array[Continuation] = []
 	for other: Road in candidates:
-		if other == road:
+		if other == road or not carries_traffic(other):
 			continue
 		# Entering forward means the junction is `other`'s start node.
 		if other.start_node == junction:
@@ -540,6 +588,7 @@ func _roads_from_way(way: OSMParser.OSMWay, osm_data: OSMParser.OSMData, junctio
 	var highway_type: String = String(way.tags["highway"])
 	var width := _width_for_way(way, highway_type)
 	var one_way := _is_one_way(way.tags)
+	var speed_limit := speed_limit_for(way.tags, highway_type)
 
 	# Walk the way, cutting a new segment every time we pass an interior junction
 	# node. Each cut node is shared between the segment ending there and the next
@@ -554,6 +603,8 @@ func _roads_from_way(way: OSMParser.OSMWay, osm_data: OSMParser.OSMData, junctio
 				way.id, highway_type, width, one_way,
 				present_ids, seg_start, i, osm_data)
 			if seg != null:
+				seg.speed_limit = speed_limit
+				seg.roundabout = _is_roundabout(way.tags)
 				seg.name = String(way.tags.get("name", ""))
 				seg.ref = String(way.tags.get("ref", ""))
 				out.append(seg)
@@ -616,6 +667,11 @@ static func _polyline_length(points: PackedVector3Array) -> float:
 ## implicit one-way flow of roundabouts / circular junctions (which are almost
 ## never tagged oneway=yes because it's implied by junction=roundabout). Getting
 ## these right is what stops cars driving the wrong way around a roundabout.
+static func _is_roundabout(tags: Dictionary) -> bool:
+	var junction: String = String(tags.get("junction", ""))
+	return junction == "roundabout" or junction == "circular"
+
+
 static func _is_one_way(tags: Dictionary) -> bool:
 	# junction=roundabout|circular is implicitly one-way in the node order.
 	var junction: String = String(tags.get("junction", ""))
