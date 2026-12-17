@@ -205,6 +205,9 @@ var _audio_triggers := CarAudioTriggers.new()
 ## Looping tyre-screech player. Volume follows _audio_triggers.screech_level; the
 ## loop starts/stops as the level crosses ~0. Optional — silent if the file is absent.
 var _screech_sound: AudioStreamPlayer = null
+## Speed lost to impacts reported since the last kudos update (see register_impact).
+var _pending_impact: float = 0.0
+
 ## One-shot impact/crash player. Restarted (with a fresh volume) on each qualifying
 ## crash. Optional — silent if the file is absent.
 var _impact_sound: AudioStreamPlayer = null
@@ -982,8 +985,17 @@ func _update_gear(forward_speed: float) -> void:
 ## Build a telemetry snapshot from the current physics state, feed it to the kudos
 ## tracker, and broadcast the result. forward_speed is the signed nose-direction
 ## speed already computed in _physics_process (m/s), reused here to avoid recomputing.
+## Report that something hit the car and took `speed_lost` m/s off it. Used for
+## traffic, which gives way when struck, so the hit is not a one-frame stop the
+## tracker could spot from the car's own speed. Counted on the next kudos update.
+func register_impact(speed_lost: float) -> void:
+	_pending_impact = maxf(_pending_impact, speed_lost)
+
+
 func _update_kudos(delta: float, forward_speed: float) -> void:
 	var t := KudosTracker.Telemetry.new()
+	t.impact_speed = _pending_impact
+	_pending_impact = 0.0
 	t.forward_speed = forward_speed
 	t.speed = linear_velocity.length()
 	t.slip_angle = _compute_slip_angle()

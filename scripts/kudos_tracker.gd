@@ -62,6 +62,10 @@ class Telemetry:
 	## speed drop as hitting a wall, so crash detection uses this to tell an
 	## intentional hard stop apart from a genuine impact.
 	var braking: bool = false
+	## Speed (m/s) the car lost to an impact the world reported directly (a hit on
+	## a traffic car, which gives way instead of stopping the player dead in one
+	## frame). 0 when there was none.
+	var impact_speed: float = 0.0
 
 
 # ─── Tunables ────────────────────────────────────────────────────────────────
@@ -119,6 +123,9 @@ var crash_decel_threshold: float = 6.0
 var crash_decel_threshold_braking: float = 14.0
 ## Penalty per m/s of speed lost in a crash (a fast head-on hurts more).
 var crash_penalty_per_ms: float = 20.0
+## Seconds after a crash during which another crash is the same impact, not a new
+## one (a reported impact and the speed drop it causes arrive a frame apart).
+var crash_cooldown: float = 0.5
 
 ## Combo: each cool move without a mistake bumps the multiplier by this much,
 ## up to combo_max. A penalty resets it to 1.0.
@@ -138,6 +145,7 @@ var _combo: float = 1.0
 var _combo_idle: float = 0.0
 ## Seconds left on the near-miss cooldown.
 var _near_miss_timer: float = 0.0
+var _crash_timer: float = 0.0
 ## Speed last frame, for per-frame deceleration (crash) detection.
 var _prev_speed: float = -1.0
 ## Latching flags so a sustained bad state only penalises once, not every frame.
@@ -178,6 +186,7 @@ func forget_motion() -> void:
 	_combo = 1.0
 	_combo_idle = 0.0
 	_near_miss_timer = 0.0
+	_crash_timer = 0.0
 
 
 ## Integrate one physics frame of telemetry. Returns the list of discrete
@@ -215,6 +224,8 @@ func update(t: Telemetry, delta: float) -> Array[KudosEvent]:
 func _tick_timers(delta: float) -> void:
 	if _near_miss_timer > 0.0:
 		_near_miss_timer = maxf(0.0, _near_miss_timer - delta)
+	if _crash_timer > 0.0:
+		_crash_timer = maxf(0.0, _crash_timer - delta)
 	# Decay the combo if no cool move has happened for a while.
 	_combo_idle += delta
 	if _combo_idle >= combo_timeout:
@@ -234,9 +245,13 @@ func _score_mistakes(t: Telemetry, events: Array[KudosEvent]) -> bool:
 	if _prev_speed >= 0.0:
 		var decel := _prev_speed - t.speed
 		var threshold := crash_decel_threshold_braking if t.braking else crash_decel_threshold
-		if decel >= threshold:
-			var penalty := decel * crash_penalty_per_ms
+		# An impact the world reported directly counts even while braking: the
+		# braking allowance exists for handbrake stops, not for being hit.
+		var hit := decel >= threshold or t.impact_speed >= crash_decel_threshold
+		if hit and _crash_timer <= 0.0:
+			var penalty := maxf(decel if decel >= threshold else 0.0, t.impact_speed) * crash_penalty_per_ms
 			_apply_penalty("CRASH", penalty, events)
+			_crash_timer = crash_cooldown
 			hard_mistake = true
 
 	# Flip/roll: only fire once when the car first tips past the threshold.

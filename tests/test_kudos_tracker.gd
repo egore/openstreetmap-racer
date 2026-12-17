@@ -367,3 +367,49 @@ func test_reset_starts_a_fresh_score() -> void:
 	k.reset()
 	assert_int(k.get_kudos()).is_equal(0)
 	assert_float(k.get_combo()).is_equal(1.0)
+
+
+# ─── Impacts reported by the world (hitting traffic) ─────────────────────────
+#
+# A traffic car gives way when struck, so the player's own speed need not drop 6
+# m/s in a single frame. The world reports the speed lost instead.
+
+func test_a_reported_impact_is_a_crash_even_with_no_speed_drop() -> void:
+	var k := _make()
+	_bank_kudos(k, 2.0)
+	var before := k.get_kudos()
+	var t := _cruising()
+	k.update(t, STEP)
+	t.impact_speed = 9.0
+	var events := k.update(t, STEP)
+	assert_int(_count_label(events, "CRASH")).is_equal(1)
+	assert_int(k.get_kudos()).is_less(before)
+
+
+func test_a_light_tap_is_not_a_crash() -> void:
+	var k := _make()
+	var t := _cruising()
+	k.update(t, STEP)
+	t.impact_speed = 2.0
+	assert_int(_count_label(k.update(t, STEP), "CRASH")).is_equal(0)
+
+
+func test_a_reported_impact_counts_even_while_braking() -> void:
+	var k := _make()
+	var t := _cruising()
+	k.update(t, STEP)
+	t.braking = true
+	t.impact_speed = 10.0
+	assert_int(_count_label(k.update(t, STEP), "CRASH")).is_equal(1)
+
+
+func test_an_impact_and_the_speed_drop_it_causes_are_one_crash() -> void:
+	var k := _make()
+	var t := _cruising()
+	k.update(t, STEP)
+	t.impact_speed = 10.0
+	var first := _count_label(k.update(t, STEP), "CRASH")
+	t.impact_speed = 0.0
+	t.speed = 8.0
+	var second := _count_label(k.update(t, STEP), "CRASH")
+	assert_int(first + second).is_equal(1)
