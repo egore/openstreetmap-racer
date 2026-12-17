@@ -327,3 +327,20 @@ func test_detailed_drive_on_slope_keeps_valid_basis() -> void:
 	assert_float(basis.determinant()).is_equal_approx(1.0, 0.0001)
 	# No roll survived the drive: right axis still horizontal.
 	assert_float(basis.x.y).is_equal_approx(0.0, 0.01)
+
+
+# ─── Vehicle spec ────────────────────────────────────────────────────────────
+
+func test_a_car_takes_its_size_from_its_spec() -> void:
+	var car: TrafficCar = preload("res://scenes/traffic_car.tscn").instantiate()
+	add_child(car)
+	auto_free(car)
+	car.apply_spec(TrafficVehicleSpec.from_kind(TrafficVehicleSpec.Kind.BUS, _spec_rng()))
+	assert_float(car.body_length).is_greater(10.0)
+	assert_float(car.mass).is_greater(5000.0)
+
+
+func _spec_rng() -> RandomNumberGenerator:
+	var r := RandomNumberGenerator.new()
+	r.seed = 1
+	return r

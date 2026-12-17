@@ -1,382 +1,814 @@
 class_name TrafficCar
 extends RigidBody3D
 
-## A single AI traffic car (a stub "block" for now) that drives along an OSM road
-## polyline. Owned and pooled by the TrafficManager.
+## A single AI traffic vehicle. Owned and pooled by the TrafficManager.
 ##
-## Level of detail — the crux of keeping a whole city of traffic cheap:
+## How it drives
+## -------------
+## The car follows a *route*: its lane on the current road, a rounded turn through
+## the junction, and the lane of the next road (TrafficLane / TrafficRoute). It is
+## a kinematic bicycle - throttle and brake change a scalar speed, steering turns
+## the front wheels, and yaw follows from speed and wheel angle - so it can only
+## move the way a car moves: forwards, along an arc, never sideways.
 ##
-##   DETAILED (in view / near the player): the car is a full physics body. Its
-##     collision is active so the player can bump it, and it is nudged along its
-##     route by steering toward the next path point. It looks and reacts like a
-##     real obstacle.
+##   speed    the Intelligent Driver Model, capped for corners and held back by
+##            whatever the manager reports ahead (a car, a crossing, the player).
+##   steering pure pursuit toward a point on the lane ahead, rate-limited and
+##            grip-limited.
 ##
-##   CHEAP (out of view / far away): the car freezes its physics and simply
-##     advances a scalar distance along its polyline each frame, teleporting its
-##     transform to the interpolated point. No collision solving, no forces — it
-##     just has to be *somewhere plausible* on a road so that when it streams back
-##     into view it's in a sensible spot. This is the "less valid physics off
-##     screen" the design asks for.
+## Level of detail
+## ---------------
+##   DETAILED (in view / near the player): a real physics body, so the player can
+##     hit it. It drives itself by writing its velocity and heading every physics
+##     step (_integrate_forces). If something hits it hard enough to disagree with
+##     what it commanded, it gives up control, slides to a halt under physics, and
+##     - once it is still - either pulls back into its lane or stays as a wreck.
+##   CHEAP (out of view): frozen, and simply slid along the route by the same speed
+##     model. No collisions, no steering - it only has to be somewhere plausible.
 ##
-## The manager flips a car between modes with set_detailed(); the car does not
-## decide its own LOD (the manager owns the camera/visibility knowledge).
+## The manager flips a car between modes (it owns the camera knowledge).
 
-## How fast this car cruises along its route, meters/second. Set per-car by the
-## manager (with a little variance) so traffic isn't lock-step.
+const TrafficLaneScript := preload("res://scripts/traffic/traffic_lane.gd")
+const TrafficRouteScript := preload("res://scripts/traffic/traffic_route.gd")
+
+## Half-length (m) of the stretch of road around a junction node that belongs to
+## the junction: a car waits at its edge until it is granted.
+const _JUNCTION_RADIUS := 8.0
+
+## Emitted when something hits this car hard enough to take it out of control:
+## `velocity_change` is how much (m/s) its velocity was changed by the impact.
+signal impacted(velocity_change: float)
+
+## Distance (m) before the end of its road at which a detailed car is handed to
+## the next one, so it never crawls asymptotically toward an exact end and stalls.
+const _END_TOLERANCE := 1.5
+## Steepest grade (rise/run) the body will pitch to, so a mapping glitch can't
+## tip a car onto its nose. tan(~40 deg).
+const _MAX_GRADE := 0.84
+## How fast the wheels can be turned (rad/s), and how quickly they follow the
+## pursuit command. Together they take the twitch out of the steering.
+const _STEER_RATE := 1.1
+const _STEER_SMOOTHING := 9.0
+## A commanded-vs-actual disagreement that means "something hit me".
+const _CRASH_DELTA_V := 2.0
+const _CRASH_DELTA_YAW := 0.2
+## Share of the stopping distance looked ahead for corners, and its cap (m).
+const _CORNER_LOOK_MIN := 12.0
+const _CORNER_LOOK_MAX := 60.0
+## Seconds a hit car slides before it may try to drive on, and the longest it waits.
+const _CRASH_SETTLE_TIME := 1.2
+const _CRASH_GIVE_UP_TIME := 6.0
+
+## Cruise speed on the current road (m/s). Set by the manager from the speed limit.
 var cruise_speed: float = 8.0
+## Vehicle this car is (size, colour, dynamics). Set via apply_spec().
+var spec: TrafficVehicleSpec = null
+var body_length: float = 4.0
+var body_width: float = 1.8
+## Seconds spent at a standstill because it is giving way. The manager lets a car
+## that has waited too long go, which unlocks four-way standoffs.
+var yield_wait: float = 0.0
+## Seconds this car has been (nearly) stationary on the road. A very long wait is
+## a sign of gridlock, and the manager clears such cars once nobody can see them.
+var stuck_time: float = 0.0
+## Physics frame until which this car, having waited too long, may pull out
+## regardless of who has priority. Held for a few seconds so it doesn't creep
+## forward and re-stop the moment the standoff is broken.
+var priority_until: int = 0
+## Instance id of whatever is currently holding this car back (0 = nothing).
+var blocker: int = 0
+## On a roundabout: has priority over traffic entering it.
+var on_roundabout: bool = false
+## Whether the junction ahead has granted this car entry (see TrafficJunctions).
+## Always true when there is no junction to wait for.
+var junction_granted: bool = true
+## True when the route ends at a dead end and the car has stopped at the end of it.
+var dead_end: bool = false
 
-## Lateral offset (meters) applied to the right of the road centreline so cars
-## keep to the right-hand lane instead of straddling the middle of the road.
-## Positive = right of travel direction. Set per-route by the manager from the
-## road width: a two-way road offsets by a quarter-width (the centre of the right
-## half); a one-way road stays on the centreline (0) since it uses the whole
-## carriageway. "Right" is derived from the *travel* direction each frame, so a
-## reversed traversal (points already flipped by the manager) still hugs the
-## correct kerb.
 var _lane_offset: float = 0.0
-
-## The road polyline this car follows and its travel direction. Assigned by the
-## manager when the car is (re)spawned onto a road.
 var _path: PackedVector3Array = PackedVector3Array()
-## Signed progress along the path in meters from points[0].
-var _distance: float = 0.0
-## Cached total length of _path so we can wrap/despawn at the end.
 var _path_length: float = 0.0
-
-## Stable identity of the road this car is currently on: the OSM way id and
-## whether it's being traversed reversed (walking the polyline from its far end).
-## The manager reads these to (a) count cars per road correctly and (b) continue
-## the car onto a *connected* road at the far junction instead of teleporting it
-## somewhere random. -1 = unrouted.
 var _way_id: int = -1
 var _reversed: bool = false
-## How far past the end of the route the car has travelled this frame. Carried
-## over into the next road when continuing, so speed is unbroken across a
-## junction (no pause or backward snap at the seam).
-var _overshoot: float = 0.0
-## True while the car is a full physics obstacle (in view); false while it is a
-## cheap kinematic mover (off screen).
-var _detailed: bool = false
-## Height to hold the block above the road surface so it rests on the asphalt
-## rather than sinking into it (half the body height).
-const _RIDE_HEIGHT := 0.5
-## Steepest grade (rise/run) the body will pitch to. Clamps the pitch so a near-
-## vertical jump between two path points (e.g. a mapping glitch or a very coarse
-## DEM) can't tip a car onto its nose. tan(~40 deg) ≈ 0.84 covers any real road.
-const _MAX_GRADE := 0.84
 
-## Steering/throttle tuning for the DETAILED mode. The block is driven with
-## direct velocity steering (not wheels) — it's a stub, so we keep it simple and
-## stable rather than simulating a full drivetrain.
-const _STEER_LERP := 6.0
-const _SPEED_LERP := 4.0
-## How far ahead on the route the pursuit controller aims (meters). Larger =
-## smoother/lazier steering that anticipates curves; smaller = tighter tracking
-## but more prone to jitter. ~6 m reads as a car looking down the road.
-const _LOOK_AHEAD := 6.0
-## Distance from a road's end (meters) at which the car is treated as having
-## arrived at the junction, so the manager continues it onto the next road
-## instead of the car crawling asymptotically toward the exact end and stalling.
-const _END_TOLERANCE := 1.5
+var _cur_lane: PackedVector3Array = PackedVector3Array()
+var _next_lane: PackedVector3Array = PackedVector3Array()
+var _trim_in: float = 0.0
+var _next_trim: float = 0.0
+var _route: TrafficRoute = null
+var _handoff_s: float = 0.0
+## Progress along _route (m).
+var _s: float = 0.0
+
+var _detailed: bool = false
+var _speed: float = 0.0
+var _yaw: float = 0.0
+var _pitch: float = 0.0
+var _steer: float = 0.0
+var _wheelbase: float = 2.6
+var _ride_height: float = 0.5
+
+var _gap: float = INF
+var _lead_speed: float = 0.0
+var _yielding: bool = false
+var _braking: bool = false
+var _long_accel: float = 0.0
+
+var _cmd_vel: Vector3 = Vector3.ZERO
+var _has_cmd: bool = false
+var _crashed: bool = false
+var _wrecked: bool = false
+var _crash_time: float = 0.0
+var _vis_pitch: float = 0.0
+var _vis_roll: float = 0.0
+
+var _exit_node: int = 0
+## Junction just driven through, still held until the car is clear of it, and the
+## progress on the new road at which that happens.
+var _held_node: int = 0
+var _hold_until: float = 0.0
+var _zone_in: float = INF
+var _zone_out: float = INF
+var _entry_dir: Vector2 = Vector2.ZERO
+var _turn_through: float = 0.0
+
+var _tail_material: StandardMaterial3D = null
+
+@onready var _visual: Node3D = $Visual
+@onready var _mesh: MeshInstance3D = $Visual/Mesh
+@onready var _hull_shape: CollisionShape3D = $Collision
+@onready var _cabin_shape: CollisionShape3D = $CabinCollision
 
 
 func _ready() -> void:
-	# Blocks shouldn't roll or spin on their own, but they DO need to pitch to
-	# follow the road grade (otherwise a rigid level box on a hill rests on one
-	# bumper with the other floating, and gravity crabs it sideways down the
-	# slope). So lock only roll (Z); leave pitch (X) free for _slope_basis to
-	# drive by hand, and yaw (Y) free for steering.
+	# Roll stays locked so a clipped car can spin and slide but never rolls over;
+	# pitch is ours (the road grade), yaw is ours (steering).
 	axis_lock_angular_z = true
-	# Start frozen; the manager decides the initial LOD right after spawning.
 	freeze = true
-	# Halt with the scene when the game is paused. The traffic tree lives under
-	# Main, which runs PROCESS_MODE_ALWAYS (so Escape keeps working); without this
-	# the cars would inherit ALWAYS and keep driving through the pause menu.
+	# Main runs PROCESS_MODE_ALWAYS so Escape works; traffic must opt back into
+	# pausing or it would keep driving through the pause menu.
 	process_mode = Node.PROCESS_MODE_PAUSABLE
-	_randomize_color()
+	if spec == null:
+		apply_spec(TrafficVehicleSpec.from_kind(TrafficVehicleSpec.Kind.HATCHBACK, RandomNumberGenerator.new()))
 
 
-## Give this car a unique random colour via a per-instance material_override, so
-## every block is visually distinct (a debugging aid for watching cars flow from
-## road to road). Overriding rather than editing the mesh's material leaves the
-## shared scene material untouched. A high-value, mid-saturation HSV colour keeps
-## the blocks bright and legible against the road/terrain.
-func _randomize_color() -> void:
-	var mesh := $Mesh as MeshInstance3D
-	if mesh == null:
-		return
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color.from_hsv(randf(), 0.7, 0.95)
-	mat.metallic = 0.1
-	mat.roughness = 0.6
-	mesh.material_override = mat
+# ─── Vehicle ──────────────────────────────────────────────────────────────────
+
+## Become this vehicle: model, paint, collision shape, mass and dynamics.
+func apply_spec(s: TrafficVehicleSpec) -> void:
+	spec = s
+	body_length = s.length
+	body_width = s.width
+	_wheelbase = s.wheelbase
+	mass = s.mass
+	var profile := TrafficVehicleSpec.profile(s.kind)
+	var hull_h: float = float(profile["belt"]) * s.variation
+	_ride_height = hull_h * 0.5
+
+	var hull := BoxShape3D.new()
+	hull.size = Vector3(s.width * 0.97, hull_h, s.length * 0.98)
+	_hull_shape.shape = hull
+	_hull_shape.position = Vector3.ZERO
+
+	var cabin_pts: Array = profile["cabin"]
+	var u0: float = cabin_pts[0][0]
+	var u1: float = cabin_pts[cabin_pts.size() - 1][0]
+	var roof := 0.0
+	for c: Array in cabin_pts:
+		roof = maxf(roof, float(c[1]))
+	var cabin_h := (roof - float(profile["belt"])) * s.variation * 0.92
+	var cabin := BoxShape3D.new()
+	cabin.size = Vector3(s.width * 0.82, cabin_h, (u1 - u0) * s.length * 0.9)
+	_cabin_shape.shape = cabin
+	_cabin_shape.position = Vector3(0.0, hull_h * 0.5 + cabin_h * 0.5, (-0.5 + (u0 + u1) * 0.5) * s.length)
+
+	center_of_mass_mode = RigidBody3D.CENTER_OF_MASS_MODE_CUSTOM
+	center_of_mass = Vector3(0.0, -hull_h * 0.3, 0.0)
+
+	_mesh.mesh = TrafficVehicleMesh.mesh_for(s.kind)
+	_mesh.position = Vector3(0.0, -_ride_height, 0.0)
+	_mesh.scale = Vector3.ONE * s.variation
+	_mesh.set_surface_override_material(TrafficVehicleMesh.SURF_PAINT, TrafficVehicleMesh.make_paint_material(s.color))
+	_tail_material = TrafficVehicleMesh.make_tail_material()
+	_mesh.set_surface_override_material(TrafficVehicleMesh.SURF_TAIL, _tail_material)
+	_braking = false
 
 
-## Assign a route and starting distance, hard-placing the car on the road (a
-## teleport). Used for fresh spawns and recycling. way_id / reversed record which
-## road (and direction) this is so the manager can count and continue the car
-## correctly; pass way_id = -1 for an anonymous route (e.g. a test).
+# ─── Routing ──────────────────────────────────────────────────────────────────
+
+## Assign a route and hard-place the car on it (a teleport). Used for fresh spawns
+## and recycling. `path` is the road centreline in travel order and `lane_offset`
+## how far to the driver's right of it the car drives. way_id / reversed identify
+## the road for the manager; pass way_id = -1 for an anonymous route (a test).
 func set_route(path: PackedVector3Array, start_distance: float, way_id: int = -1, reversed: bool = false, lane_offset: float = 0.0) -> void:
-	_path = path
-	_path_length = _polyline_length(path)
-	_distance = clampf(start_distance, 0.0, _path_length)
-	_way_id = way_id
-	_reversed = reversed
-	_lane_offset = lane_offset
-	_overshoot = 0.0
+	_set_road(path, way_id, reversed, lane_offset)
+	_trim_in = 0.0
+	_next_lane = PackedVector3Array()
+	_next_trim = 0.0
+	_exit_node = 0
+	_held_node = 0
+	junction_granted = true
+	dead_end = false
+	yield_wait = 0.0
+	_crashed = false
+	_wrecked = false
+	stuck_time = 0.0
+	_steer = 0.0
+	_has_cmd = false
+	_rebuild_route()
+	_s = clampf(start_distance, 0.0, _route.length if _route != null else 0.0)
+	_speed = cruise_speed * 0.7 if _route != null else 0.0
+	_gap = INF
+	_set_parked(_route == null)
 	_snap_to_path()
 
 
-## Continue onto a *connected* road at a shared junction. The new road's entering
-## endpoint is the same OSM node the car just reached, so the car is already
-## essentially there — we place it exactly on that seam and re-aim its motion down
-## the new road.
-##
-## Why we reposition even a detailed (physics) car: leaving the body wherever
-## physics left it caused a stuck loop. A car that *overshot* the junction sits a
-## bit past the node along the OLD road's heading; when the new road turns, that
-## position + stale sideways momentum projects ambiguously (near the start, or
-## even past a short road's end), so it kept re-triggering "finished" and never
-## advanced. Snapping to the seam is a sub-metre correction (invisible) that
-## removes the ambiguity, and re-aiming the velocity kills the old heading so the
-## car doesn't fight the new road's direction.
+## An unrouted car is out of the game: invisible, non-solid and frozen, until it is
+## given a route again.
+func _set_parked(parked: bool) -> void:
+	visible = not parked
+	_hull_shape.disabled = parked
+	_cabin_shape.disabled = parked
+	if parked:
+		set_detailed(false)
+
+
+## Continue onto the next road at a junction. The car keeps its speed and, when
+## detailed, its exact position and heading: the route it has been following
+## already ran through the turn and ends where the new road's own line begins.
 func continue_route(path: PackedVector3Array, start_distance: float, way_id: int, reversed: bool, lane_offset: float = 0.0) -> void:
+	var carry := _s - _handoff_s
+	_held_node = _exit_node
+	_set_road(path, way_id, reversed, lane_offset)
+	_trim_in = _next_trim
+	# The new road starts `_trim_in` metres past the junction node.
+	_hold_until = _JUNCTION_RADIUS - _trim_in + body_length * 0.5
+	_next_lane = PackedVector3Array()
+	_next_trim = 0.0
+	_exit_node = 0
+	junction_granted = true
+	dead_end = false
+	_rebuild_route()
+	var route_len := _route.length if _route != null else 0.0
+	_s = clampf(maxf(carry, start_distance), 0.0, route_len)
+	if _detailed and _route != null:
+		_s = _route.project(global_position, _s)
+
+
+## Tell the car which road follows the current one, so it can round the junction
+## and see the next corner coming. `path` is that road's centreline in travel
+## order; pass an empty path for "no road follows" (a dead end).
+func set_next_route(path: PackedVector3Array, lane_offset: float = 0.0, junction_node: int = 0) -> void:
+	_next_lane = _lane_of(path, lane_offset) if path.size() >= 2 else PackedVector3Array()
+	_exit_node = junction_node if path.size() >= 2 else 0
+	var before := _s
+	_rebuild_route()
+	if _route != null:
+		_s = minf(before, _route.length)
+		if _detailed and _s >= _handoff_s - 8.0:
+			_s = _route.project(global_position, _s)
+
+
+func has_successor() -> bool:
+	return _next_lane.size() >= 2
+
+
+func _set_road(path: PackedVector3Array, way_id: int, reversed: bool, lane_offset: float) -> void:
 	_path = path
 	_path_length = _polyline_length(path)
-	_distance = clampf(start_distance, 0.0, _path_length)
 	_way_id = way_id
 	_reversed = reversed
 	_lane_offset = lane_offset
-	_overshoot = 0.0
-	_snap_to_path()
-	# Re-aim existing momentum down the new road so a detailed car crosses the
-	# seam smoothly instead of carrying the previous road's heading into a wall.
-	if _detailed:
-		var speed := linear_velocity.length()
-		if speed > 0.01:
-			var ahead := _point_at_distance(minf(_distance + 1.0, _path_length))
-			var here := global_position
-			var dir := ahead - here
-			dir.y = 0.0
-			if dir.length_squared() > 0.0001:
-				var v := dir.normalized() * speed
-				v.y = linear_velocity.y
-				linear_velocity = v
+	_cur_lane = _lane_of(path, lane_offset) if path.size() >= 2 else PackedVector3Array()
 
 
-## Total drivable length of the current route (0 when unrouted).
+static func _lane_of(path: PackedVector3Array, offset: float) -> PackedVector3Array:
+	return TrafficLaneScript.smooth(TrafficLaneScript.offset_polyline(path, offset))
+
+
+## Join [current lane] + [rounded turn] + [next lane] into the one smooth line the
+## car steers along. Both roads are shortened by the same tangent length so the
+## turn is a proper fillet; the car is handed to the next road when it reaches the
+## end of the turn.
+func _rebuild_route() -> void:
+	if _cur_lane.size() < 2:
+		_route = null
+		_handoff_s = 0.0
+		return
+	var cur_len: float = TrafficLaneScript.xz_length(_cur_lane)
+	var line: PackedVector3Array
+	var handoff := INF
+	if _next_lane.size() >= 2:
+		var next_len: float = TrafficLaneScript.xz_length(_next_lane)
+		var d_out: Vector3 = TrafficLaneScript.end_direction(_cur_lane)
+		var d_in: Vector3 = TrafficLaneScript.start_direction(_next_lane)
+		var t: float = TrafficLaneScript.fillet_trim(d_out, d_in)
+		t = minf(t, (cur_len - _trim_in) * TrafficLaneScript.MAX_TRIM_SHARE)
+		t = minf(t, next_len * TrafficLaneScript.MAX_TRIM_SHARE)
+		t = maxf(t, 0.0)
+		_next_trim = t
+		var a: PackedVector3Array = TrafficLaneScript.trim(_cur_lane, _trim_in, t)
+		var b: PackedVector3Array = TrafficLaneScript.trim(_next_lane, t, 0.0)
+		var turn: PackedVector3Array = TrafficLaneScript.connector(
+			a[a.size() - 1], TrafficLaneScript.end_direction(a), b[0], TrafficLaneScript.start_direction(b))
+		line = a
+		var chain := PackedVector3Array([a[a.size() - 1]])
+		chain.append_array(turn)
+		handoff = TrafficLaneScript.xz_length(a) + TrafficLaneScript.xz_length(chain)
+		line.append_array(turn)
+		for i: int in range(1, b.size()):
+			line.append(b[i])
+	else:
+		_next_trim = 0.0
+		line = TrafficLaneScript.trim(_cur_lane, _trim_in, 0.0)
+	_route = TrafficRouteScript.from_polyline(line)
+	if _route.is_empty():
+		_route = null
+		_handoff_s = 0.0
+		return
+	_handoff_s = minf(handoff, _route.length) if handoff < INF else _route.length
+	_update_junction_zone(cur_len)
+
+
+## Where along the route the junction ahead starts and ends, and which way the car
+## enters and leaves it.
+func _update_junction_zone(cur_len: float) -> void:
+	if _exit_node == 0 or not has_successor() or _route == null:
+		_zone_in = INF
+		_zone_out = INF
+		return
+	var node_s := cur_len - _trim_in
+	_zone_in = maxf(node_s - _JUNCTION_RADIUS, 0.0)
+	_zone_out = minf(node_s + _JUNCTION_RADIUS, _route.length)
+	var din := _route.dir_at(_zone_in)
+	var dout := _route.dir_at(_zone_out)
+	_entry_dir = Vector2(din.x, din.z).normalized() if Vector2(din.x, din.z).length_squared() > 0.0001 else Vector2.ZERO
+	var fo := Vector2(dout.x, dout.z)
+	_turn_through = absf(_entry_dir.angle_to(fo)) if _entry_dir != Vector2.ZERO and fo.length_squared() > 0.0001 else 0.0
+
+
+# ─── State queries ────────────────────────────────────────────────────────────
+
 func path_length() -> float:
 	return _path_length
 
 
-## Current progress along the route in meters.
 func distance_along() -> float:
-	return _distance
+	return _s
 
 
-## The OSM way id of the road this car is currently on (-1 when unrouted). Stable
-## identity the manager uses to count cars per road and find the connected road
-## to continue onto.
 func current_way_id() -> int:
 	return _way_id
 
 
-## Whether the current road is being traversed reversed (far endpoint first).
 func is_reversed() -> bool:
 	return _reversed
 
 
-## Meters the car ran past the end of its route before it was recycled, so the
-## next road can start that far in and keep speed continuous across the junction.
+## Metres run past the hand-off point, so the next road starts that far in and
+## speed stays continuous across the seam.
 func overshoot() -> float:
-	return _overshoot
+	return maxf(0.0, _s - _handoff_s)
 
 
 ## True once the car has reached (within a small tolerance of) the end of its
-## route and should be handed onto a connected road, or teleported if the
-## junction is a dead end. Also true for an unrouted car so it's picked up
-## immediately. The tolerance matches _drive_detailed so both agree on "done"
-## and a car never sits crawling at a seam waiting to hit the exact end.
+## road and should be handed on, or held at a dead end. Also true for an unrouted
+## car so it is picked up at once.
 func is_finished() -> bool:
-	return _path_length <= 0.0 or _distance >= _path_length - _END_TOLERANCE
-
-
-## Switch level of detail. In detailed mode the body participates in physics
-## (collision on, unfrozen); in cheap mode it is frozen and moved kinematically.
-func set_detailed(detailed: bool) -> void:
-	if detailed == _detailed:
-		return
-	_detailed = detailed
-	freeze = not detailed
-	# Keep the collider present in both modes so a car that pops into view is
-	# instantly solid, but only the detailed cars actually resolve contacts
-	# (frozen bodies are static and cheap). Sleeping is disabled so a detailed
-	# car keeps being nudged along its route.
-	can_sleep = not detailed
-	if detailed:
-		sleeping = false
+	if _route == null:
+		return true
+	var slack := _END_TOLERANCE
+	if not has_successor():
+		# With nothing ahead the car stops short of the end, so "arrived" has to
+		# count the room it leaves.
+		slack += body_length * 0.5 + TrafficDriving.MIN_GAP
+	return _s >= _handoff_s - slack
 
 
 func is_detailed() -> bool:
 	return _detailed
 
 
-func _physics_process(delta: float) -> void:
-	if _path_length <= 0.0:
-		return
-	if _detailed:
-		_drive_detailed(delta)
+func is_crashed() -> bool:
+	return _crashed
+
+
+## A hit car that could not recover onto the road. The manager removes it once it
+## is out of sight.
+func is_wrecked() -> bool:
+	return _wrecked
+
+
+func crash_age() -> float:
+	return _crash_time if _crashed else 0.0
+
+
+## Speed along its heading (m/s).
+func current_speed() -> float:
+	if _crashed:
+		return Vector2(linear_velocity.x, linear_velocity.z).length()
+	return _speed
+
+
+func heading() -> Vector3:
+	if _crashed:
+		var f := -global_transform.basis.z
+		f.y = 0.0
+		return f.normalized() if f.length_squared() > 0.0001 else Vector3(0, 0, -1)
+	return Vector3(-sin(_yaw), 0.0, -cos(_yaw))
+
+
+## How far the car is from its lane line (m); 0 when unrouted.
+func cross_track_error() -> float:
+	if _route == null:
+		return 0.0
+	return absf(_route.lateral_offset(global_position, _route.project(global_position, _s)))
+
+
+func route_curvature_here() -> float:
+	return _route.curvature_at(_s) if _route != null else 0.0
+
+
+## Where this car intends to be `dist` metres further along (world position).
+func route_point_ahead(dist: float) -> Vector3:
+	return _route.pos_at(_s + dist) if _route != null else global_position
+
+
+# ─── Junctions ────────────────────────────────────────────────────────────────
+
+## The junction the car has just driven through and is still clearing (0 = none).
+## It must keep hold of it, or a crossing stream would be let onto its tail.
+func holding_node() -> int:
+	# Let go once clear - or on reaching the next stop line, since a car must never
+	# sit holding one junction while it waits for the next.
+	if _held_node != 0 and (_s >= _hold_until or (has_junction() and _s >= _zone_in - 4.5)):
+		_held_node = 0
+	return _held_node
+
+
+## True while a junction lies ahead that this car must be granted entry to.
+func has_junction() -> bool:
+	return _exit_node != 0 and _zone_in < INF
+
+
+## Metres from the car to the edge of the junction ahead (INF when none).
+func junction_distance() -> float:
+	return _zone_in - _s if has_junction() else INF
+
+
+func junction_node() -> int:
+	return _exit_node
+
+
+## Identity of the stream this car arrives in: its road and direction of travel.
+func entry_key() -> int:
+	return _way_id ^ (1 if _reversed else 0)
+
+
+func junction_entry_dir() -> Vector2:
+	return _entry_dir
+
+
+func junction_turn() -> float:
+	return _turn_through
+
+
+## The car has reached the junction's edge and is committed to it.
+func in_junction() -> bool:
+	return _s >= _zone_in - 1.0
+
+
+# ─── Awareness (fed by the manager) ───────────────────────────────────────────
+
+## The most restrictive thing ahead this frame: bumper-to-bumper gap and the
+## speed it is doing along our heading.
+func set_constraint(gap: float, lead_speed: float, yielding: bool, blocker_id: int = 0) -> void:
+	_gap = gap
+	_lead_speed = lead_speed
+	_yielding = yielding
+	blocker = blocker_id
+
+
+## Snapshot of this car for TrafficAvoidance, with its intended path sampled every
+## `step` metres out to `horizon`.
+func avoidance_body(horizon: float, step: float) -> TrafficAvoidance.Body:
+	var b := TrafficAvoidance.Body.new()
+	b.id = get_instance_id()
+	b.pos = global_position
+	b.forward = heading()
+	b.speed = current_speed()
+	b.half_length = body_length * 0.5
+	b.half_width = body_width * 0.5
+	b.blocker = blocker
+	b.controlled = true
+	b.turn = _upcoming_turn()
+	b.priority = 1 if on_roundabout else 0
+	b.path_step = step
+	var pts := PackedVector3Array()
+	pts.append(global_position)
+	if _route != null and not _crashed:
+		var count := ceili(horizon / step)
+		for k: int in range(1, count + 1):
+			pts.append(_route.pos_at(_s + k * step))
 	else:
-		_drive_cheap(delta)
+		pts.append(global_position + b.forward * step)
+	b.path = pts
+	return b
 
 
-## DETAILED: drive the physics body along the route with a closed-loop pursuit
-## controller. Every frame we re-derive our real progress by projecting the
-## body's actual position onto the polyline (_closest_distance), then steer
-## toward a look-ahead point a fixed distance further along. Steering toward a
-## point *ahead* (not the closest point) is what keeps the motion smooth on
-## curves; deriving progress from the real position (not dead reckoning) is what
-## stops the target racing ahead of the body and inducing the wave/oscillation.
-func _drive_detailed(delta: float) -> void:
-	# Re-sync progress to where the body actually is. This closes the loop: the
-	# open-loop _advance() used to let _distance run ahead of the body, so on a
-	# bend the "on-path" point sat around the corner and the lateral correction
-	# flung the car sideways — the waving you saw near the roundabout.
-	_distance = _closest_distance(global_position)
-	if _distance >= _path_length - _END_TOLERANCE:
-		# Close enough to the junction: report finished so the manager hands us to
-		# the next road *now*. Waiting to hit the exact end never happens because
-		# the look-ahead target stops advancing there and the car crawls to a
-		# standstill — that asymptotic stall is what made cars get stuck at seams.
-		_overshoot = 0.0
+## How far the route bends over the next stretch (rad), by comparing the heading
+## here with the heading 14 m on.
+func _upcoming_turn() -> float:
+	if _route == null or _crashed:
+		return 0.0
+	var a := _route.dir_at(_s)
+	var b := _route.dir_at(_s + 14.0)
+	var fa := Vector2(a.x, a.z)
+	var fb := Vector2(b.x, b.z)
+	if fa.length_squared() < 0.0001 or fb.length_squared() < 0.0001:
+		return 0.0
+	return absf(fa.angle_to(fb))
+
+
+# ─── Level of detail ──────────────────────────────────────────────────────────
+
+func set_detailed(detailed: bool) -> void:
+	if detailed == _detailed:
 		return
+	_detailed = detailed
+	freeze = not detailed
+	can_sleep = not detailed
+	_crashed = false
+	_has_cmd = false
+	if detailed:
+		sleeping = false
+		_snap_to_path()
+		var f := heading()
+		linear_velocity = f * _speed
+		angular_velocity = Vector3.ZERO
+	else:
+		if _route != null:
+			_s = _route.project(global_position, _s, 10.0, 40.0)
+		_snap_to_path()
+		_vis_pitch = 0.0
+		_vis_roll = 0.0
+		if _visual != null:
+			_visual.rotation = Vector3.ZERO
 
-	# Look-ahead target: a point _LOOK_AHEAD metres further down the road. Pursuing
-	# it gives gentle, anticipatory steering into curves instead of chasing the
-	# nearest point (which causes corner-cutting and jitter). Clamp short of the
-	# very end so the target always leads the car (never a zero-length vector).
-	var look := minf(_distance + _LOOK_AHEAD, _path_length - _END_TOLERANCE * 0.5)
-	# Aim at the look-ahead point shifted into the right-hand lane, so the pursuit
-	# controller both tracks along the road AND pulls the body over to the correct
-	# side. The lateral pull-back the centreline pursuit already provides now
-	# settles the car on the lane line rather than the middle of the carriageway.
-	var target := _lane_point_at_distance(look)
-	var here := global_position
-	var to_target := target - here
-	to_target.y = 0.0
-	if to_target.length_squared() < 0.0001:
+
+# ─── Driving ──────────────────────────────────────────────────────────────────
+
+func _physics_process(delta: float) -> void:
+	if _route == null or _detailed:
 		return
-	var steer := to_target.normalized()
-
-	# Drive at cruise speed toward the look-ahead point. Because the target is on
-	# the centreline ahead, this heading naturally folds in the lateral pull-back
-	# when the body is off-line — no separate (destabilising) lateral term needed.
-	var desired_vel := steer * cruise_speed
-	desired_vel.y = linear_velocity.y  # let gravity/suspension own vertical
-	linear_velocity = linear_velocity.lerp(desired_vel, clampf(delta * _SPEED_LERP, 0.0, 1.0))
-	_face_direction(steer, delta)
-
-
-## CHEAP: no physics — just walk the scalar distance forward and teleport the
-## transform onto the interpolated path point. Cheap enough to run for hundreds
-## of off-screen cars.
-func _drive_cheap(delta: float) -> void:
-	_advance(cruise_speed * delta)
+	_speed = _next_speed(delta)
+	_s = minf(_s + _speed * delta, _route.length)
 	_snap_to_path()
 
 
-## Move `step` meters forward along the route, clamping at the end and banking any
-## excess as overshoot. Keeping _distance clamped (instead of letting it run past
-## path_length) means is_finished() latches cleanly at the seam and the recorded
-## overshoot lets the continuation resume without a stutter.
-func _advance(step: float) -> void:
-	if _path_length <= 0.0:
+func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
+	if not _detailed or _route == null:
 		return
-	var new_dist := _distance + step
-	if new_dist >= _path_length:
-		_overshoot = new_dist - _path_length
-		_distance = _path_length
+	var dt := state.step
+	var xf := state.transform
+	var vel := state.linear_velocity
+	var flat_vel := Vector3(vel.x, 0.0, vel.z)
+
+	if _crashed:
+		_slide_after_hit(state, dt, flat_vel)
+		return
+	if _has_cmd and _was_hit(xf, flat_vel):
+		var change := (flat_vel - _cmd_vel).length()
+		_enter_crash()
+		impacted.emit(change)
+		_slide_after_hit(state, dt, flat_vel)
+		return
+
+	_s = _route.project(xf.origin, _s)
+	_speed = _next_speed(dt)
+	_steer_toward_lane(xf.origin, dt)
+	var yaw_rate := TrafficDriving.yaw_rate(_speed, _wheelbase, _steer)
+	_yaw += yaw_rate * dt
+
+	var target_pitch := atan(clampf(_route.grade_at(_s), -_MAX_GRADE, _MAX_GRADE))
+	_pitch = lerpf(_pitch, target_pitch, 1.0 - exp(-5.0 * dt))
+	var basis := Basis(Vector3.UP, _yaw) * Basis(Vector3.RIGHT, _pitch)
+	state.transform = Transform3D(basis, xf.origin)
+	state.angular_velocity = Vector3.ZERO
+	var cmd := -basis.z * _speed
+	state.linear_velocity = cmd
+	_cmd_vel = Vector3(cmd.x, 0.0, cmd.z)
+	_has_cmd = true
+	_sway(dt, yaw_rate)
+
+
+## Pure pursuit: wheel angle toward a point on the lane ahead, then eased in.
+func _steer_toward_lane(pos: Vector3, dt: float) -> void:
+	var look := TrafficDriving.look_ahead(_speed)
+	var target := _route.pos_at(_s + look)
+	var to := target - pos
+	to.y = 0.0
+	if to.length_squared() < 0.01:
+		return
+	var fwd := Vector3(-sin(_yaw), 0.0, -cos(_yaw))
+	var right := fwd.cross(Vector3.UP)
+	var alpha := atan2(-to.dot(right), to.dot(fwd))
+	var limit := TrafficDriving.steer_limit(_speed, _wheelbase)
+	var want := clampf(TrafficDriving.pursuit_steer(alpha, _wheelbase, look), -limit, limit)
+	var eased := lerpf(_steer, want, 1.0 - exp(-_STEER_SMOOTHING * dt))
+	_steer = move_toward(_steer, eased, _STEER_RATE * dt)
+
+
+## One step of the longitudinal controller. Returns the new speed.
+func _next_speed(dt: float) -> float:
+	var gap := _gap
+	var lead := _lead_speed
+	# A route with nothing after it is a wall: stop short of its end.
+	if not has_successor():
+		var wall := _route.length - _s - body_length * 0.5
+		if wall < gap:
+			gap = maxf(wall, 0.0)
+			lead = 0.0
+	# Stop at the edge of a junction that has not admitted us - or one we could not
+	# get out of, because the road beyond is backed up. Entering anyway would leave
+	# the car sitting in the box and block everyone else.
+	if has_junction() and _s < _zone_in - 1.0:
+		var must_wait := not junction_granted
+		if not must_wait and _lead_speed < 2.0:
+			must_wait = _gap < (_zone_out - _s) + body_length + 3.0
+		if must_wait:
+			var line := _zone_in - _s - body_length * 0.5
+			if line < gap:
+				gap = maxf(line, 0.0)
+				lead = 0.0
+	var desired := minf(cruise_speed, _corner_cap())
+	var accel := TrafficDriving.idm_accel(_speed, desired, spec.max_accel if spec != null else 2.0, gap, lead)
+	var need := _corner_decel()
+	if need > 0.0:
+		accel = minf(accel, -need)
+	accel = clampf(accel, -TrafficDriving.MAX_BRAKE, 4.0)
+	_long_accel = accel
+	var v := maxf(_speed + accel * dt, 0.0)
+	# Never roll into something we are already touching.
+	if gap < 0.3 and v > lead:
+		v = minf(v, maxf(lead, 0.0))
+	_set_brake_lights(accel < -0.9 or (v < 0.3 and gap < 6.0))
+	_track_standstill(v, dt)
+	stuck_time = stuck_time + dt if v < 0.3 else 0.0
+	return v
+
+
+## Fastest the bend under and just ahead of the car can be taken. Used as the
+## desired speed, so the car settles on it smoothly rather than hunting around it.
+func _corner_cap() -> float:
+	var cap := INF
+	var d := 0.0
+	while d <= 6.0:
+		cap = minf(cap, TrafficDriving.corner_speed(_route.curvature_at(_s + d)))
+		d += 2.0
+	return cap
+
+
+## Strongest braking needed to take the bends in the next stretch of road at a
+## comfortable lateral acceleration (0 when none is needed).
+func _corner_decel() -> float:
+	var v := _speed
+	var look := clampf(v * v / (2.0 * TrafficDriving.COMFORT_BRAKE) + 8.0, _CORNER_LOOK_MIN, _CORNER_LOOK_MAX)
+	var need := 0.0
+	var step := 3.0
+	var d := step
+	while d <= look and _s + d <= _route.length:
+		var limit := TrafficDriving.corner_speed(_route.curvature_at(_s + d))
+		if limit < v:
+			need = maxf(need, TrafficDriving.required_decel(v, limit, d))
+		d += step
+	return need
+
+
+func _track_standstill(v: float, dt: float) -> void:
+	if v < 0.4 and _yielding and _gap < 12.0:
+		yield_wait += dt
+	elif v > 1.5:
+		yield_wait = 0.0
+
+
+func _set_brake_lights(on: bool) -> void:
+	if on == _braking or _tail_material == null:
+		return
+	_braking = on
+	_tail_material.emission_energy_multiplier = TrafficVehicleMesh.TAIL_BRAKING if on else TrafficVehicleMesh.TAIL_IDLE
+
+
+## Lean into corners and dive under braking - purely visual, on the model only.
+func _sway(dt: float, yaw_rate: float) -> void:
+	var lat := _speed * yaw_rate
+	var k := 1.0 - exp(-6.0 * dt)
+	_vis_pitch = lerpf(_vis_pitch, clampf(_long_accel * 0.012, -0.05, 0.035), k)
+	_vis_roll = lerpf(_vis_roll, clampf(-lat * 0.010, -0.05, 0.05), k)
+	_visual.rotation = Vector3(_vis_pitch, 0.0, _vis_roll)
+
+
+# ─── Collisions ───────────────────────────────────────────────────────────────
+
+## Did physics move us differently from what we commanded last step?
+func _was_hit(xf: Transform3D, flat_vel: Vector3) -> bool:
+	if (flat_vel - _cmd_vel).length() > _CRASH_DELTA_V:
+		return true
+	var f := -xf.basis.z
+	var yaw_now := atan2(-f.x, -f.z)
+	return absf(wrapf(yaw_now - _yaw, -PI, PI)) > _CRASH_DELTA_YAW
+
+
+func _enter_crash() -> void:
+	_crashed = true
+	_wrecked = false
+	_crash_time = 0.0
+	_set_brake_lights(true)
+	_vis_pitch = 0.0
+	_vis_roll = 0.0
+	_visual.rotation = Vector3.ZERO
+
+
+## Hit: leave the body to physics (with a lot of drag so it comes to rest) and,
+## when still, decide whether the car can drive on or is a wreck.
+func _slide_after_hit(state: PhysicsDirectBodyState3D, dt: float, flat_vel: Vector3) -> void:
+	_crash_time += dt
+	var drag := exp(-1.6 * dt)
+	var v := state.linear_velocity
+	state.linear_velocity = Vector3(v.x * drag, v.y, v.z * drag)
+	state.angular_velocity *= exp(-2.5 * dt)
+	var settled := _crash_time > _CRASH_SETTLE_TIME and flat_vel.length() < 0.8
+	if (settled or _crash_time > _CRASH_GIVE_UP_TIME) and not _wrecked:
+		_try_resume(state)
+
+
+func _try_resume(state: PhysicsDirectBodyState3D) -> void:
+	var xf := state.transform
+	var f := -xf.basis.z
+	f.y = 0.0
+	if f.length_squared() < 0.0001:
+		_wrecked = true
+		return
+	f = f.normalized()
+	var s := _route.project(xf.origin, _s, 8.0, 60.0)
+	var tangent := _route.dir_at(s)
+	tangent.y = 0.0
+	var heading_error := absf(f.angle_to(tangent.normalized())) if tangent.length_squared() > 0.0001 else 0.0
+	var off_lane := absf(_route.lateral_offset(xf.origin, s))
+	if xf.basis.y.y > 0.8 and heading_error < 1.3 and off_lane < 4.5:
+		_s = s
+		_yaw = atan2(-f.x, -f.z)
+		_speed = maxf(0.0, Vector3(state.linear_velocity.x, 0.0, state.linear_velocity.z).dot(f))
+		_steer = 0.0
+		_pitch = 0.0
+		_has_cmd = false
+		_crashed = false
 	else:
-		_distance = new_dist
+		_wrecked = true
 
 
-## Place the body exactly on the route at the current distance, facing forward
-## AND pitched along the road's grade — like a real car sitting on a hill.
+# ─── Pose ─────────────────────────────────────────────────────────────────────
+
+## Place the body exactly on the route at the current progress, facing along it
+## and pitched with the road grade - like a real car sitting on a hill.
 func _snap_to_path() -> void:
-	if _path_length <= 0.0:
+	if _route == null:
 		return
-	var pos := _lane_point_at_distance(_distance)
-	# Sample the point ahead *before* lifting `pos`, so the direction vector keeps
-	# the road's true rise/run and the car pitches with the grade. Offset the
-	# ahead point too so the heading follows the (parallel) lane path, not a line
-	# angling out from the centreline to the offset body.
-	var ahead := _lane_point_at_distance(minf(_distance + 1.0, _path_length))
-	var dir := ahead - pos
-	pos.y += _RIDE_HEIGHT
+	var pos := _route.pos_at(_s)
+	var dir := _route.dir_at(_s)
+	pos.y += _ride_height
 	global_position = pos
 	var target: Variant = _slope_basis(dir)
 	if target != null:
 		global_transform.basis = target
+		_yaw = atan2(-dir.x, -dir.z)
+		var run := Vector2(dir.x, dir.z).length()
+		_pitch = atan(clampf(dir.y / run, -_MAX_GRADE, _MAX_GRADE)) if run > 0.0001 else 0.0
 
 
-## Smoothly rotate the body to face `dir` while in detailed mode, pitching along
-## the road grade (the Y component of `dir` is honoured) without ever rolling.
-func _face_direction(dir: Vector3, delta: float) -> void:
-	var target_basis: Variant = _slope_basis(dir)
-	if target_basis == null:
-		return
-	# _slope_basis returns an orthonormalized rotation, and we orthonormalize the
-	# current basis too — both are required or slerp's internal quaternion cast
-	# rejects a non-rotation basis (the spammed "must be normalized" error).
-	var b := global_transform.basis.orthonormalized().slerp(
-		target_basis as Basis, clampf(delta * _STEER_LERP, 0.0, 1.0))
-	global_transform.basis = b
-
-
-## Orientation for a car travelling along `dir` on sloped ground: forward follows
-## the full 3D direction (so the body pitches up/down the grade), while the right
-## axis is kept horizontal so the car never rolls or twists sideways across the
-## slope. This mirrors how the road mesh is *draped* onto the terrain — it follows
-## the elevation without twisting the cross-section. Returns null for a degenerate
-## (zero-length) direction so callers can leave the current orientation untouched.
-##
-## Why not `look_at`/`Basis.looking_at` with a flattened dir: that forces the body
-## dead-level, so on a hill a rigid box touches the road at one edge (front bumper
-## down, rear floating) and gravity crabs it sideways down the grade. Keeping the
-## grade in `forward` lets the whole underside sit on the slope.
+## Orientation for travelling along `dir` on sloped ground: forward follows the
+## full 3D direction (so the body pitches with the grade) while the right axis is
+## kept horizontal so the car never rolls across the slope. Returns null for a
+## degenerate direction so callers leave the current orientation alone.
 func _slope_basis(dir: Vector3) -> Variant:
-	# Horizontal heading first: the yaw must come purely from the XZ travel
-	# direction so a steep segment can't wash out the compass heading.
 	var flat := Vector3(dir.x, 0.0, dir.z)
 	if flat.length_squared() < 0.0001:
 		return null
 	flat = flat.normalized()
-	# Grade (rise over horizontal run), clamped so a near-vertical seam between
-	# two path points can never flip the car onto its nose.
 	var run := Vector2(dir.x, dir.z).length()
 	var slope := 0.0
 	if run > 0.0001:
 		slope = clampf(dir.y / run, -_MAX_GRADE, _MAX_GRADE)
-	# Forward tilted by the grade; right stays perfectly horizontal (no roll).
 	var forward := (flat + Vector3.UP * slope).normalized()
-	# Right = forward × UP keeps a RIGHT-HANDED basis (X × Y = Z). Using UP ×
-	# forward instead makes a reflection (determinant -1), which is NOT a rotation
-	# — the quaternion cast then rejects it and spams the "must be normalized"
-	# error every frame. Recompute up so all three axes are exactly orthonormal.
+	# forward x UP keeps the basis right-handed; UP x forward would be a
+	# reflection, which the quaternion cast rejects.
 	var right := forward.cross(Vector3.UP).normalized()
 	var up := right.cross(forward).normalized()
-	# Godot's convention: the body's forward is -Z, so column Z = -forward.
-	# Orthonormalize to scrub residual float drift, so the result is a valid
-	# rotation the physics server and Basis.slerp/quaternion cast will accept.
 	return Basis(right, up, -forward).orthonormalized()
 
 
-## Arc-length distance (meters from the route start) of the point on the polyline
-## closest to `world_pos`, considered in the XZ plane. This is the inverse of
-## _point_at_distance and the key to stable steering: by re-deriving _distance
-## from where the body *actually is* each frame (closed loop) instead of dead-
-## reckoning it open-loop, the look-ahead target and the lateral error stay
-## honest even on curves — which is what stops the car waving around bends.
+## Arc-length distance (m from the road start) of the point on the road centreline
+## nearest `world_pos`, in the XZ plane.
 func _closest_distance(world_pos: Vector3) -> float:
 	if _path.size() < 2:
 		return 0.0
@@ -390,10 +822,8 @@ func _closest_distance(world_pos: Vector3) -> float:
 		var ab := b - a
 		var seg_len := ab.length()
 		if seg_len > 0.0001:
-			# Parameter of the projection of p onto segment [a,b], clamped to it.
 			var t := clampf((p - a).dot(ab) / (seg_len * seg_len), 0.0, 1.0)
-			var proj := a + ab * t
-			var d2 := p.distance_squared_to(proj)
+			var d2 := p.distance_squared_to(a + ab * t)
 			if d2 < best_d2:
 				best_d2 = d2
 				best_dist = travelled + t * seg_len
@@ -401,69 +831,5 @@ func _closest_distance(world_pos: Vector3) -> float:
 	return best_dist
 
 
-## World point `dist` meters along the route, clamped to the polyline. Linear
-## interpolation between the two bracketing points.
-##
-## Distance is measured in the XZ (ground) plane, NOT full 3D, so it agrees with
-## _closest_distance (which projects onto XZ). Mixing the two — 3D arc length here
-## but XZ projection there — made the look-ahead target and the derived progress
-## disagree on slopes, which pulled the car off the centreline (the "driving
-## sideways" on hills). The interpolated point still carries the correct 3D Y.
-func _point_at_distance(dist: float) -> Vector3:
-	if _path.size() == 0:
-		return global_position
-	if _path.size() == 1 or dist <= 0.0:
-		return _path[0]
-	var remaining := dist
-	for i: int in range(_path.size() - 1):
-		var seg := _xz_distance(_path[i], _path[i + 1])
-		if remaining <= seg or i == _path.size() - 2:
-			if seg <= 0.0001:
-				return _path[i + 1]
-			var t := clampf(remaining / seg, 0.0, 1.0)
-			return _path[i].lerp(_path[i + 1], t)
-		remaining -= seg
-	return _path[_path.size() - 1]
-
-
-## The point `dist` meters along the route, shifted `_lane_offset` meters to the
-## right of the centreline so the car keeps to its lane instead of the middle of
-## the road. "Right" is taken from the local travel direction (the tangent at
-## `dist`), computed in the XZ plane so the offset is purely lateral and never
-## lifts or drops the car off the road surface. With _lane_offset == 0 this is
-## exactly _point_at_distance, so one-way / centred routes are unaffected.
-func _lane_point_at_distance(dist: float) -> Vector3:
-	var pos := _point_at_distance(dist)
-	if absf(_lane_offset) < 0.0001 or _path_length <= 0.0:
-		return pos
-	# Local tangent (travel direction) in the ground plane. Sample a short step
-	# ahead, falling back to a step behind at the very end so the tangent is never
-	# zero-length. Because the manager reverses the polyline for reversed
-	# traversal, this tangent already points the way the car actually drives.
-	var ahead := _point_at_distance(minf(dist + 1.0, _path_length))
-	var tangent := Vector2(ahead.x - pos.x, ahead.z - pos.z)
-	if tangent.length_squared() < 0.0001:
-		var behind := _point_at_distance(maxf(dist - 1.0, 0.0))
-		tangent = Vector2(pos.x - behind.x, pos.z - behind.z)
-	if tangent.length_squared() < 0.0001:
-		return pos
-	# Driver's right in Godot's right-handed frame is forward × UP — the very same
-	# vector _slope_basis uses for the body's +X axis, so the offset lines up with
-	# the direction the car actually faces "right". For forward +X this yields +Z.
-	var forward := Vector3(tangent.x, 0.0, tangent.y)
-	var right := forward.cross(Vector3.UP).normalized()
-	return pos + right * _lane_offset
-
-
-## Horizontal (ground-plane) distance between two world points. Slope is carried
-## by Y separately; arc length along a route is reckoned on the ground so it lines
-## up with the XZ steering/projection math.
-static func _xz_distance(a: Vector3, b: Vector3) -> float:
-	return Vector2(a.x, a.z).distance_to(Vector2(b.x, b.z))
-
-
 static func _polyline_length(points: PackedVector3Array) -> float:
-	var total := 0.0
-	for i: int in range(points.size() - 1):
-		total += _xz_distance(points[i], points[i + 1])
-	return total
+	return TrafficLaneScript.xz_length(points)
