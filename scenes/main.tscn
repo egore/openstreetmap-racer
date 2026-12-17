@@ -22,6 +22,7 @@
 [ext_resource type="Texture2D" path="res://assets/ui/route-art.svg" id="20_route"]
 [ext_resource type="Texture2D" path="res://assets/ui/racer-mark.svg" id="21_mark"]
 [ext_resource type="Script" path="res://scripts/street_banner.gd" id="22_street"]
+[ext_resource type="AudioStream" uid="uid://bhowewqtbes27" path="res://sounds/ingame_music.mp3" id="23_music"]
 
 [sub_resource type="StyleBoxFlat" id="StyleBox_score"]
 bg_color = Color(0.067, 0.098, 0.11, 0.9)
@@ -147,6 +148,10 @@ camera_path = NodePath("../Car/CameraPivot/Camera3D")
 [node name="WeatherController" type="Node" parent="." unique_id=1042673345]
 script = ExtResource("12_weather")
 start_wet = false
+
+[node name="Music" type="AudioStreamPlayer" parent="." unique_id=1042673346]
+stream = ExtResource("23_music")
+volume_db = -8.0
 
 [node name="StreetLampLights" type="Node" parent="." unique_id=1042673342]
 script = ExtResource("9_lamps")

@@ -58,6 +58,9 @@ const _WARMUP_FRAMES := 30
 @onready var quit_button: Button = $PauseMenu/CenterContainer/Panel/Margin/Columns/Settings/QuitButton
 @onready var main_menu_button: Button = $PauseMenu/CenterContainer/Panel/Margin/Columns/Settings/MainMenuButton
 @onready var pause_eyebrow: Label = $PauseMenu/CenterContainer/Panel/Margin/Columns/Identity/Eyebrow
+## Starts with the drive (not while the world builds) and, being an ordinary
+## AudioStreamPlayer, pauses with the tree.
+@onready var music: AudioStreamPlayer = $Music
 @onready var sky_controller: SkyController = $SkyController
 ## Post-processing stack (glow/SSAO/SSIL/SSR/grade). Self-wires to the
 ## WorldEnvironment and SkyController via its exported paths; referenced here for
@@ -388,6 +391,7 @@ func _on_world_ready(_osm_data: OSMParser.OSMData) -> void:
 	street_banner.reset()
 	world_ready.emit()
 	car.set_engine_muted(false)
+	music.play()
 	if _run != null:
 		_run.road_network = traffic_manager.road_network()
 		_run.begin()

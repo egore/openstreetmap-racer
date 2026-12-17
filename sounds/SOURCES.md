@@ -1,4 +1,4 @@
-All sound files were downloaded from https://freesound.org, except `menu_music.mp3` (generated, see below).
+All sound files were downloaded from https://freesound.org, except `menu_music.mp3` and `ingame_music.mp3` (generated, see below).
 
 ## Game assets (in this folder)
 
@@ -10,6 +10,8 @@ All sound files were downloaded from https://freesound.org, except `menu_music.m
 | impact.wav | 682371__pnmcarrierailfan__car-crash-elements-sideswipe-01.mp3 | Trimmed to the impact body (0–0.78s, the tail was silent), mono 44.1 kHz, loudness-normalised down from the original 0 dB clipping to a game-safe level (peak ~-4 dB). Played as the crash one-shot via `car_controller.gd`. |
 
 `menu_music.mp3` is **AI-generated, not from freesound.org**: an instrumental synthwave track made locally with the YuE2 3B (bf16) model in ComfyUI (workflow: `tools/comfy/yue2_menu_music.json`, seed 20261216). Prompt: "Instrumental, no vocals, no singing. Laid-back driving synthwave for a racing game main menu, 100 BPM, …" (full text in the workflow). Post-processed with ffmpeg: loudness-normalised to about -17 LUFS (peak -1.5 dBFS), 0.3 s fade-in / 2.5 s fade-out, 44.1 kHz stereo MP3 (~167 kbps, 90 s), all metadata stripped. Looped by the title screen's `Music` player (`scenes/title_screen.tscn`).
+
+`ingame_music.mp3` is **AI-generated too**, made the same way (YuE2 3B bf16 in ComfyUI, workflow: `tools/comfy/yue2_ingame_music.json`, seed 20261217): an instrumental, high-energy driving electronic-rock track, 140 BPM, with the full intro/verse/chorus/verse/chorus/bridge/chorus/outro structure (section tags only, no lyrics). The model ended the song itself at 141.8 s, under the workflow's 180 s cap. Post-processed like the menu track: trailing silence trimmed, loudness-normalised to about -16.5 LUFS (peak -1.7 dBFS), 0.3 s fade-in, 2 s fade-out, 44.1 kHz stereo MP3 (141 s), metadata stripped. Looped by the `Music` player in `scenes/main.tscn`, started from `main.gd` once the world is ready.
 
 `tire_screech.wav` is looped at runtime (`AudioStreamWAV.LOOP_FORWARD`); `impact.wav`
 is a one-shot. Both are WAV rather than OGG because this ffmpeg build lacks a
