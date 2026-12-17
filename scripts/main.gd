@@ -206,6 +206,8 @@ func _ready() -> void:
 	# is registered at the time.
 	sky_controller.day_night_changed.connect(_on_day_night_changed)
 	headlights.set_on(not sky_controller.is_day())
+	traffic_manager.set_night(not sky_controller.is_day())
+	traffic_manager.player_impact.connect(car.register_impact)
 	street_lamp_lights.set_on(not sky_controller.is_day())
 
 	# Build the T-key camera cycle. Chase first because it is the one the scene
@@ -335,6 +337,9 @@ func _on_world_ready(_osm_data: OSMParser.OSMData) -> void:
 	var pose := traffic_manager.spawn_pose_near(car.global_position)
 	if not pose.is_empty():
 		car.teleport(pose["position"], pose["forward"])
+	# Traffic was placed while nobody could see it; don't leave a car where the
+	# player has just been put down.
+	traffic_manager.make_room_at(car.global_position)
 
 	# Force the tiles around the spawn XZ to exist so there is a collider to land
 	# on before we drop the car. Only Y is corrected from here on.
@@ -437,6 +442,7 @@ func _update_day_night_label(is_day: bool) -> void:
 ## light.
 func _on_day_night_changed(is_day: bool) -> void:
 	headlights.set_on(not is_day)
+	traffic_manager.set_night(not is_day)
 	street_lamp_lights.set_on(not is_day)
 
 ## Menu toggle flipped: show or hide every debug label in the world and tell the

@@ -15,6 +15,12 @@ extends Node3D
 ##     out of view fall back to cheap kinematic motion to stay performant.
 ##   * The larger the street, the more cars — width-scaled capacity, decided by
 ##     TrafficRoadNetwork / TrafficSpawnPolicy.
+##   * Cars appear and disappear out of sight: a car is only ever placed where
+##     the camera can't see it (outside the view, behind a building, or far off),
+##     and only ever recycled while it is out of view.
+##   * Cars see each other: every frame the manager tells each car what is the
+##     first thing on its path (another car, the player, crossing traffic) so it
+##     can queue, give way and never drive through anyone.
 ##
 ## Composition: the scene wires `car_path` (the player) so the manager knows the
 ## center to keep traffic around, and it reads the OSM data from the tile manager
@@ -25,10 +31,10 @@ extends Node3D
 @export var active_radius: float = 260.0
 ## Cars beyond this (a bit past active_radius, for hysteresis) are recycled onto a
 ## nearer road so the population follows the player without thrashing.
-@export var recycle_radius: float = 340.0
+@export var recycle_radius: float = 275.0
 ## Hard cap on live AI cars. The single biggest performance lever; the spawn
 ## policy fills big roads first up to this budget.
-@export var max_cars: int = 40
+@export var max_cars: int = 55
 ## Seconds between population refreshes (which roads are active, spawn/recycle).
 ## The per-frame driving still runs every physics frame; only the bookkeeping is
 ## throttled.
@@ -37,6 +43,21 @@ extends Node3D
 ## upgraded to full physics. Slightly generous so cars are solid just before they
 ## enter the frustum.
 @export var detail_distance: float = 90.0
+## Extra distance (m) a car must drift past detail_distance before it is demoted
+## again, so one hovering on the boundary doesn't flip level of detail every frame.
+@export var detail_hysteresis: float = 20.0
+## Cars are never placed closer than this (m) to the camera, whatever the view.
+@export var spawn_min_distance: float = 30.0
+## Beyond this (m) a car may be placed even in the camera's view: fog and depth of
+## field hide it, and it keeps the road ahead of a fast player populated.
+@export var spawn_far_distance: float = 160.0
+## A spot this close (m) to the camera is considered visible even if a building
+## stands in the way, since the player could be around the corner in a second.
+@export var spawn_occlusion_min_distance: float = 45.0
+
+## Emitted when the player has hit a traffic car: how much speed (m/s) the
+## impact took off the player. The game turns this into a crash penalty.
+signal player_impact(speed_lost: float)
 
 ## The player car (traffic centers on it, and it's excluded from detail checks).
 @export var car_path: NodePath
@@ -64,11 +85,36 @@ const TRAFFIC_CAR_SCENE := preload("res://scenes/traffic_car.tscn")
 # tile manager preloads its collaborators).
 const FrameTracerScript := preload("res://scripts/frame_tracer.gd")
 
-## Per-car cruise speed range (m/s) so traffic isn't lock-step. ~18–40 km/h.
-const _SPEED_MIN := 5.0
-const _SPEED_MAX := 11.0
+## Free space (m) required around a spawn spot, nose to tail, so a new car is
+## never placed on top of another.
+const _SPAWN_CLEARANCE := 12.0
+## A car stationary this long (s) is treated as gridlocked and cleared once unseen.
+const _GRIDLOCK_SECONDS := 14.0
+## How far (m) from either end of a road a car may be placed.
+const _SPAWN_JUNCTION_MARGIN := 16.0
+## Spawn spots tried per missing car on each refresh before giving up until the
+## next one.
+const _SPAWN_ATTEMPTS := 14
+## Look-ahead (m) used to find what is in a car's way: scales with speed, within these.
+const _AWARE_MIN := 30.0
+const _AWARE_MAX := 60.0
+const _AWARE_STEP := 2.0
+## Offsets (m) from a spawn spot also tested against the camera frustum, so a
+## car whose body only just pokes into view still counts as visible.
+const _VIEW_PROBES: Array[Vector3] = [
+	Vector3.ZERO, Vector3(3, 0, 0), Vector3(-3, 0, 0), Vector3(0, 0, 3), Vector3(0, 0, -3)]
+## A car starts queueing for a junction when it is this close (m) to its edge.
+const _JUNCTION_APPROACH := 60.0
+## A player move bigger than this (m) in one physics frame is a teleport.
+const _TELEPORT_DISTANCE := 25.0
+## How long (physics frames, ~4 s) a car that has waited too long may pull out.
+const _PRIORITY_GRANT_FRAMES := 240
+## The player car's footprint, for the others to keep clear of (m).
+const _PLAYER_HALF_LENGTH := 2.1
+const _PLAYER_HALF_WIDTH := 0.95
 
 var _network := TrafficRoadNetwork.new()
+var _junctions: TrafficJunctions = TrafficJunctions.new()
 var _car: Node3D = null
 var _tile_manager: OSMTileManager = null
 
@@ -120,6 +166,8 @@ const _SPAWN_MIN_WIDTH := 4.0
 
 ## World position the current road graph was built around, and whether a graph
 ## has been built at all. Used to decide when to rebuild as the player drives.
+var _last_player_pos: Vector3 = Vector3.ZERO
+var _have_player_pos: bool = false
 var _network_center: Vector3 = Vector3.ZERO
 var _network_built: bool = false
 
@@ -285,6 +333,13 @@ func _physics_process(delta: float) -> void:
 	if _car == null:
 		return
 
+	# The player appearing somewhere new (a recovery, a restarted run) must not land
+	# on a car: clear the road around wherever they have been put down.
+	if _have_player_pos and _car.global_position.distance_to(_last_player_pos) > _TELEPORT_DISTANCE:
+		make_room_at(_car.global_position)
+	_last_player_pos = _car.global_position
+	_have_player_pos = true
+
 	# Adopt any off-thread rebuild that finished since last frame.
 	_collect_finished_rebuild()
 
@@ -307,8 +362,11 @@ func _physics_process(delta: float) -> void:
 		return
 	# Flow every car that reached the end of its road onto a connected road *this*
 	# frame, so it rolls through the junction with no visible pause or teleport.
-	# This is the fix for "cars jump instead of passing segment to segment".
 	_advance_finished_cars()
+	# Tell every car whether it may enter the junction ahead, and what is in its
+	# way, before it moves this frame.
+	_update_junctions()
+	_update_awareness()
 	# Cheap every-frame work: update each car's LOD based on distance to the
 	# camera. The heavier "which roads / spawn / recycle" pass is throttled.
 	_update_car_lod()
@@ -320,9 +378,9 @@ func _physics_process(delta: float) -> void:
 
 
 ## Top up the roads near the player toward their desired car count. This only
-## *adds* cars to under-populated roads (drawing from cars that are out of range
-## or unrouted, then spawning up to max_cars); it never touches a car already
-## driving a route, which is what stopped the periodic random teleporting.
+## *adds* cars to under-populated roads, and only at spots the player cannot see;
+## it never touches a car that is driving a route, nor one that is in view, which
+## is what keeps traffic from popping in and out in front of the camera.
 func _refresh_population() -> void:
 	if _car == null:
 		return
@@ -333,46 +391,152 @@ func _refresh_population() -> void:
 	var plans := TrafficSpawnPolicy.select_active_roads(
 		_network.get_roads(), center, active_radius, max_cars)
 
-	# A car is reassignable only if it has no valid route or has wandered out of
-	# range. Cars mid-route (the common case) are left alone — they flow across
-	# junctions on their own via _advance_finished_cars.
 	var free_cars: Array[TrafficCar] = []
 	for c: TrafficCar in _cars:
-		if c.current_way_id() == -1 or _out_of_range(c.global_position, center, recycle_radius):
+		if _is_recyclable(c, center):
 			free_cars.append(c)
 
 	for plan: TrafficSpawnPolicy.RoadPlan in plans:
 		var have := _count_cars_on_road(plan.road)
 		var need := plan.desired_cars - have
 		while need > 0:
+			var spot := _find_spawn_spot(plan.road, center)
+			if spot.is_empty():
+				break
 			var car := _take_free_car(free_cars)
 			if car == null:
 				if _cars.size() >= max_cars:
 					return  # budget exhausted
 				car = _spawn_car()
-			_assign_to_road(car, plan.road, _rng.randf_range(0.0, maxf(0.0, plan.road.length)))
+			_assign_to_road(car, plan.road, spot["distance"], spot["reversed"], false)
 			need -= 1
+
+
+## A car may be taken off its route and reused only when nobody can see it: never
+## in view, whatever else is true of it.
+func _is_recyclable(c: TrafficCar, center: Vector3) -> bool:
+	if _in_view(c.global_position, false):
+		return false
+	if c.current_way_id() == -1 or c.dead_end or c.stuck_time > _GRIDLOCK_SECONDS:
+		return true
+	if _out_of_range(c.global_position, center, recycle_radius):
+		return true
+	return c.is_wrecked() and c.crash_age() > 8.0
+
+
+## Pick where to put a new car on `road`: a random lane position that is within
+## range, clear of other cars and the player, and out of the camera's sight.
+## Returns {distance, reversed}, or {} when nothing suitable was found (the next
+## refresh tries again).
+func _find_spawn_spot(road: TrafficRoadNetwork.Road, center: Vector3) -> Dictionary:
+	var length := TrafficLane.xz_length(road.points)
+	# Keep clear of both ends: a car dropped inside a junction would be in the way
+	# of whoever the junction has admitted.
+	var margin := _SPAWN_JUNCTION_MARGIN
+	if length < margin * 2.0 + 4.0:
+		return {}
+	var offset := _lane_offset_for(road)
+	# Try several spots and take the one nearest the player that is out of sight,
+	# so traffic fills the space around the player rather than only the far edge.
+	var best := {}
+	var best_dist := INF
+	for _i: int in range(_SPAWN_ATTEMPTS):
+		var reversed := not road.one_way and _rng.randf() < 0.5
+		var pts := _reverse_points(road.points) if reversed else road.points
+		var dist := _rng.randf_range(margin, length - margin)
+		var pos := TrafficLane.point_on_lane(pts, dist, offset)
+		if _out_of_range(pos, center, active_radius):
+			continue
+		var d := Vector2(pos.x - center.x, pos.z - center.z).length()
+		if d >= best_dist:
+			continue
+		if not _spot_is_free(pos, center):
+			continue
+		if not _is_hidden_spawn(pos):
+			continue
+		best = {"distance": dist, "reversed": reversed}
+		best_dist = d
+	return best
+
+
+func _spot_is_free(pos: Vector3, player_pos: Vector3) -> bool:
+	if Vector2(pos.x - player_pos.x, pos.z - player_pos.z).length() < _SPAWN_CLEARANCE * 2.0:
+		return false
+	for c: TrafficCar in _cars:
+		if c.current_way_id() == -1:
+			continue
+		var clear := _SPAWN_CLEARANCE + c.body_length * 0.5
+		if Vector2(pos.x - c.global_position.x, pos.z - c.global_position.z).length() < clear:
+			return false
+	return true
+
+
+## Can the player see `pos`? True when it is inside the camera's view (with a
+## margin for the body's size). Cars never get placed in view; a car is never
+## removed from view.
+##
+## Beyond spawn_far_distance fog and depth of field make a pop-in unnoticeable, so
+## far spots count as hidden - without that, a fast player would have no traffic
+## ahead. With `occlusion`, a spot behind a building (and not too near) also
+## counts as hidden, which is what lets traffic appear round corners.
+func _in_view(pos: Vector3, occlusion: bool) -> bool:
+	var cam := get_viewport().get_camera_3d()
+	if cam == null:
+		return false
+	var cam_pos := cam.global_position
+	var flat := Vector2(pos.x - cam_pos.x, pos.z - cam_pos.z).length()
+	if flat >= spawn_far_distance:
+		return false
+	if flat < spawn_min_distance:
+		return true
+	var p := pos + Vector3.UP
+	var seen := false
+	for probe: Vector3 in _VIEW_PROBES:
+		if cam.is_position_in_frustum(p + probe):
+			seen = true
+			break
+	if not seen:
+		return false
+	if occlusion and flat >= spawn_occlusion_min_distance and _is_occluded(cam, p):
+		return false
+	return true
+
+
+func _is_hidden_spawn(pos: Vector3) -> bool:
+	return not _in_view(pos, true)
+
+
+## Is something solid (a building, the terrain) between the camera and `p`?
+func _is_occluded(cam: Camera3D, p: Vector3) -> bool:
+	var space := cam.get_world_3d().direct_space_state
+	if space == null:
+		return false
+	var query := PhysicsRayQueryParameters3D.create(cam.global_position, p)
+	var hit := space.intersect_ray(query)
+	return not hit.is_empty() and hit["collider"] is StaticBody3D
 
 
 ## Continue any car that reached the end of its current road onto a connected
 ## road at that junction, so it drives *through* the junction seamlessly instead
-## of teleporting. Cars that hit a dead end, or are out of range, are unrouted so
-## the next _refresh_population recycles them onto a fresh nearby road.
+## of teleporting. A car at a true dead end just waits there (it has a wall in
+## front of it) until nobody is looking, when it is recycled.
 func _advance_finished_cars() -> void:
 	var center := _car.global_position
 	for c: TrafficCar in _cars:
-		if c.current_way_id() == -1 or not c.is_finished():
+		if c.current_way_id() == -1 or c.dead_end or not c.is_finished():
 			continue
-		# A car that has drifted out of range is cheaper to recycle wholesale than
-		# to keep flowing across junctions far from the player.
-		if _out_of_range(c.global_position, center, recycle_radius):
-			c.set_route(PackedVector3Array(), 0.0, -1)
-			_routes.erase(c.get_instance_id())
+		# Far away and out of sight, it's cheaper to recycle than to keep flowing.
+		if _out_of_range(c.global_position, center, recycle_radius) and not _in_view(c.global_position, false):
+			_unroute(c)
 			continue
 		if not _continue_car(c):
-			# Dead end (or road vanished): drop the route so refresh recycles it.
-			c.set_route(PackedVector3Array(), 0.0, -1)
+			c.dead_end = true
 			_routes.erase(c.get_instance_id())
+
+
+func _unroute(c: TrafficCar) -> void:
+	c.set_route(PackedVector3Array(), 0.0, -1)
+	_routes.erase(c.get_instance_id())
 
 
 ## Roll a finished car onto a road connected at its exit junction. Returns false
@@ -392,7 +556,32 @@ func _continue_car(car: TrafficCar) -> bool:
 		return false
 	var path := _reverse_points(cont.road.points) if cont.reversed else cont.road.points
 	car.continue_route(path, car.overshoot(), cont.road.segment_id, cont.reversed, _lane_offset_for(cont.road))
+	car.cruise_speed = _cruise_for(cont.road, car)
+	car.on_roundabout = cont.road.roundabout
+	_set_successor(car, cont.road, cont.reversed)
 	return true
+
+
+## Give the car sight of the road after its current one, so it can round the
+## junction and brake for the corner before it arrives.
+func _set_successor(car: TrafficCar, road: TrafficRoadNetwork.Road, reversed: bool) -> void:
+	var key := car.get_instance_id()
+	var plan: Array = _routes.get(key, [])
+	if plan.is_empty():
+		plan = _network.plan_route(road, reversed, _PLAN_AHEAD, _rng)
+		_routes[key] = plan
+	if plan.is_empty():
+		car.set_next_route(PackedVector3Array())
+		return
+	var head: TrafficRoadNetwork.Continuation = plan[0]
+	var pts := _reverse_points(head.road.points) if head.reversed else head.road.points
+	var node := road.start_node if reversed else road.end_node
+	car.set_next_route(pts, _lane_offset_for(head.road), node)
+
+
+static func _cruise_for(road: TrafficRoadNetwork.Road, car: TrafficCar) -> float:
+	var factor := car.spec.speed_factor if car.spec != null else 1.0
+	return road.speed_limit * factor
 
 
 ## Return the next continuation from the car's planned route, refilling the plan
@@ -426,29 +615,41 @@ static func _connects(road: TrafficRoadNetwork.Road, reversed: bool, cont: Traff
 	return junction == enter
 
 
-## Place a car on a road: orient the polyline for the travel direction, give it a
-## fresh cruise speed, and record the way id + direction so it can be counted and
-## continued later. start_distance seeds progress (0 at the entering junction).
+## Place a car on a road: pick it a vehicle that fits, orient the polyline for the
+## travel direction, give it the road's cruise speed, and record the way id +
+## direction so it can be counted and continued later. start_distance seeds
+## progress (0 at the entering junction).
 ##
 ## This is only ever a *fresh* placement (spawn or recycle) — cars flowing across
-## a junction go through continue_route(), not here. So a two-way road always gets
-## a direction coin-flip, which is what makes both lanes carry traffic. (The old
-## code gated the flip on start_distance <= 0.001 to mean "fresh placement", but
-## fresh cars are seeded at a *random* distance along the road, so the flip almost
-## never fired and every car drove the forward direction — no oncoming traffic.)
-func _assign_to_road(car: TrafficCar, road: TrafficRoadNetwork.Road, start_distance: float, reversed: bool = false) -> void:
-	# A two-way road with no forced direction gets a coin-flip so both directions
-	# see traffic; callers that want a specific direction pass `reversed` explicitly.
-	if not reversed and not road.one_way:
+## a junction go through continue_route(), not here. With `choose_direction` a
+## two-way road gets a direction coin-flip, which is what makes both lanes carry
+## traffic; the spawner decides the direction itself (it needs it to test the
+## spot) and passes choose_direction = false.
+func _assign_to_road(car: TrafficCar, road: TrafficRoadNetwork.Road, start_distance: float, reversed: bool = false, choose_direction: bool = true) -> void:
+	if choose_direction and not reversed and not road.one_way:
 		reversed = _rng.randf() < 0.5
 	var path := _reverse_points(road.points) if reversed else road.points
-	car.cruise_speed = _rng.randf_range(_SPEED_MIN, _SPEED_MAX)
+	car.apply_spec(TrafficVehicleSpec.random(_rng, road.width))
+	car.cruise_speed = _cruise_for(road, car)
 	car.set_route(path, start_distance, road.segment_id, reversed, _lane_offset_for(road))
-	car.visible = true
+	car.on_roundabout = road.roundabout
 	# Seed a fresh long-term plan from this road/direction so the car has an
 	# intention the moment it's placed (rather than deciding only when it reaches
 	# the first junction).
 	_routes[car.get_instance_id()] = _network.plan_route(road, reversed, _PLAN_AHEAD, _rng)
+	_set_successor(car, road, reversed)
+
+
+## Take every car off the road within `radius` metres of `pos`. Called when the
+## player is put down somewhere (the start, a recovery): traffic placed before the
+## player arrived, with nobody looking, must not be sitting where they land.
+func make_room_at(pos: Vector3, radius: float = 35.0) -> void:
+	for c: TrafficCar in _cars:
+		if c.current_way_id() == -1:
+			continue
+		var d := Vector2(c.global_position.x - pos.x, c.global_position.z - pos.z).length()
+		if d < radius + c.body_length * 0.5:
+			_unroute(c)
 
 
 ## Where the player should start near `pos`: in the right-hand lane of the
@@ -501,7 +702,25 @@ func _spawn_car() -> TrafficCar:
 	var car: TrafficCar = TRAFFIC_CAR_SCENE.instantiate()
 	add_child(car)
 	_cars.append(car)
+	car.impacted.connect(_on_car_impacted.bind(car))
 	return car
+
+
+## A traffic car was hit. If the player is what hit it, tell the game how hard:
+## by conservation of momentum the player lost the car's velocity change scaled by
+## the two masses.
+func _on_car_impacted(velocity_change: float, car: TrafficCar) -> void:
+	if _car == null:
+		return
+	var reach := car.body_length * 0.5 + 3.5
+	if car.global_position.distance_to(_car.global_position) > reach:
+		return
+	var player_mass := 1200.0
+	if _car is RigidBody3D:
+		player_mass = (_car as RigidBody3D).mass
+		if (_car as RigidBody3D).linear_velocity.length() < 2.0:
+			return
+	player_impact.emit(velocity_change * car.mass / player_mass)
 
 
 ## Pull a reusable car off the free list, or null if none are free.
@@ -515,15 +734,110 @@ func _take_free_car(free_cars: Array[TrafficCar]) -> TrafficCar:
 
 ## Upgrade cars near the camera to full physics, and demote distant ones to the
 ## cheap kinematic mover. Uses the active camera so the LOD tracks what's on
-## screen, not just proximity to the player body.
+## screen, not just proximity to the player body. A car between the two radii
+## keeps its mode, so one hovering on the boundary doesn't flip every frame.
 func _update_car_lod() -> void:
 	var cam := get_viewport().get_camera_3d()
 	var ref_pos := cam.global_position if cam != null else _car.global_position
-	var d2 := detail_distance * detail_distance
+	var near2 := detail_distance * detail_distance
+	var far2 := (detail_distance + detail_hysteresis) * (detail_distance + detail_hysteresis)
 	for c: TrafficCar in _cars:
+		if c.current_way_id() == -1:
+			continue
 		var dx := c.global_position.x - ref_pos.x
 		var dz := c.global_position.z - ref_pos.z
-		c.set_detailed(dx * dx + dz * dz <= d2)
+		var d2 := dx * dx + dz * dz
+		if d2 <= near2:
+			c.set_detailed(true)
+		elif d2 > far2:
+			c.set_detailed(false)
+
+
+## Keep the junction queues up to date and tell each car whether it may enter the
+## junction ahead.
+func _update_junctions() -> void:
+	var frame := Engine.get_physics_frames()
+	for c: TrafficCar in _cars:
+		var id := c.get_instance_id()
+		if c.current_way_id() == -1 or not c.has_junction() or c.is_crashed():
+			_junctions.release(id)
+			c.junction_granted = true
+			continue
+		# Only cars actually approaching a junction queue for it, so the queue
+		# order is the order they arrive in rather than the order they joined the
+		# road in.
+		if c.holding_node() == 0 and c.junction_distance() > _JUNCTION_APPROACH:
+			_junctions.release(id)
+			c.junction_granted = true
+			continue
+		if c.holding_node() != 0 and _junctions.request_of(id) != null:
+			_junctions.request_of(id).inside = true
+			c.junction_granted = true
+			continue
+		var r: TrafficJunctions.Request = _junctions.request(id, c.junction_node(), c.entry_key(), c.junction_entry_dir(), c.junction_turn(), frame)
+		r.inside = c.in_junction()
+	_junctions.update(frame)
+	for c: TrafficCar in _cars:
+		var r: TrafficJunctions.Request = _junctions.request_of(c.get_instance_id())
+		if r != null:
+			c.junction_granted = r.granted
+
+
+## Work out, for every routed car, the first thing in its way and hand it over.
+## Cars near the player are evaluated every physics frame; distant ones, which
+## move slowly relative to how often they need to react, every third.
+func _update_awareness() -> void:
+	var _trace := FrameTracerScript.scope("traffic_awareness")
+	var frame := Engine.get_physics_frames()
+	var bodies: Array[TrafficAvoidance.Body] = []
+	var routed: Array[TrafficCar] = []
+	for c: TrafficCar in _cars:
+		if c.current_way_id() == -1:
+			continue
+		var v := c.current_speed()
+		var horizon := clampf(v * 3.0 + v * v / (2.0 * TrafficDriving.COMFORT_BRAKE), _AWARE_MIN, _AWARE_MAX)
+		bodies.append(c.avoidance_body(horizon, _AWARE_STEP))
+		routed.append(c)
+	bodies.append(_player_body())
+	for i: int in range(routed.size()):
+		var c := routed[i]
+		if not c.is_detailed() and (frame + i) % 3 != 0:
+			continue
+		# A car that has been stuck giving way for a while goes anyway; the wait
+		# is staggered per car so a four-way standoff doesn't release in unison.
+		var patience := 3.0 + float(c.get_instance_id() % 7) * 0.6
+		if c.yield_wait > patience:
+			c.priority_until = frame + _PRIORITY_GRANT_FRAMES
+			c.yield_wait = 0.0
+		var found := TrafficAvoidance.find_constraint(bodies[i], bodies, frame < c.priority_until)
+		c.set_constraint(found.gap, found.lead_speed, found.yielding, found.blocker_id)
+
+
+func _player_body() -> TrafficAvoidance.Body:
+	var b := TrafficAvoidance.Body.new()
+	b.id = _car.get_instance_id()
+	b.pos = _car.global_position
+	var forward := -_car.global_transform.basis.z
+	forward.y = 0.0
+	forward = forward.normalized() if forward.length_squared() > 0.0001 else Vector3(0, 0, -1)
+	var vel := Vector3.ZERO
+	if _car is RigidBody3D:
+		vel = (_car as RigidBody3D).linear_velocity
+	vel.y = 0.0
+	if vel.length() > 1.5:
+		forward = vel.normalized()
+	b.forward = forward
+	b.speed = vel.length()
+	b.half_length = _PLAYER_HALF_LENGTH
+	b.half_width = _PLAYER_HALF_WIDTH
+	b.path_step = _AWARE_STEP
+	b.path = PackedVector3Array([b.pos, b.pos + forward * (b.speed * 4.0 + 4.0)])
+	return b
+
+
+## Switch the traffic's headlamps for day or night.
+func set_night(night: bool) -> void:
+	TrafficVehicleMesh.set_night(night)
 
 
 ## How many live cars are currently routed on the given road, matched by the
