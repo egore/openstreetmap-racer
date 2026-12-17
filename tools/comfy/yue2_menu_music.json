@@ -110,7 +110,7 @@
         "[Intro]\n\n[Verse]\n\n[Chorus]\n\n[Verse]\n\n[Chorus]\n\n[Outro]",
         "full",
         true,
-        90,
+        240,
         20261216,
         "yue2_3b_bf16.safetensors"
       ],
