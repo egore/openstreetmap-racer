@@ -1,15 +1,16 @@
 {
   "display_name": "American Muscle Car",
   "engine": {
-    "type": "5.0 L V8",
+    "type": "5.0 L V8, tuned port injection",
     "power_hp": 215,
     "power_rpm": 4400,
     "torque_lb_ft": 275,
     "torque_rpm": 3200,
-    "redline_rpm": 5000
+    "redline_rpm": 5000,
+    "character": "Strong low-end V8 torque, a lazy top end"
   },
   "drivetrain": {
-    "layout": "Front engine, rear-wheel drive",
+    "layout": "Front engine, rear-wheel drive, live rear axle, limited-slip differential available",
     "gearbox": "4-speed automatic",
     "gear_ratios": [3.06, 1.63, 1.0, 0.7]
   },
@@ -19,7 +20,10 @@
     "length_in": 192.0,
     "width_in": 72.8,
     "height_in": 50.3,
-    "brakes": "Front discs, rear drums"
+    "weight_distribution": "About 55/45, front-heavy",
+    "steering": "Recirculating ball, quick ratio",
+    "brakes": "Front discs, rear drums",
+    "tires_base": "245/50 VR 16 on 16 × 8 alloys"
   },
   "tuning": {
     "top_speed_mph": 135,

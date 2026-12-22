@@ -1,15 +1,16 @@
 {
   "display_name": "Japanese Sports Car",
   "engine": {
-    "type": "1.1 L twin-rotor",
+    "type": "1.1 L twin-rotor, four-barrel carburettor",
     "power_hp": 101,
     "power_rpm": 6000,
     "torque_lb_ft": 107,
     "torque_rpm": 4000,
-    "redline_rpm": 7000
+    "redline_rpm": 7000,
+    "character": "Little low-end torque, a smooth rising pull to the redline"
   },
   "drivetrain": {
-    "layout": "Front-mid engine, rear-wheel drive",
+    "layout": "Front-mid engine, rear-wheel drive, live rear axle, open differential",
     "gearbox": "5-speed manual",
     "gear_ratios": [3.674, 2.217, 1.432, 1.0, 0.825]
   },
@@ -19,6 +20,17 @@
     "length_in": 170.1,
     "width_in": 65.7,
     "height_in": 49.6,
-    "brakes": "Front discs, rear drums"
+    "weight_distribution": "Near 50/50",
+    "steering": "Recirculating ball, vague on centre",
+    "brakes": "Front discs, rear drums",
+    "tires_base": "165 HR 13 on steel wheels"
+  },
+  "tuning": {
+    "top_speed_mph": 120,
+    "brake_force": 50,
+    "max_steer_angle": 0.28,
+    "steering_rate": 1.6,
+    "steering_return_rate": 3.0,
+    "wheel_grip": 1.6
   }
 }

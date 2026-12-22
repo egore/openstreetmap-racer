@@ -69,3 +69,26 @@ func test_load_file() -> void:
 	var spec := VehicleSpecScript.load_file(SCRATCH)
 	assert_object(spec).is_not_null()
 	assert_int(spec.gear_ratios.size()).is_equal(5)
+
+
+func test_every_shipped_car_has_a_complete_tune() -> void:
+	for entry: Dictionary in VehicleCatalog.entries():
+		var path := String(entry.get("spec", ""))
+		if path.is_empty():
+			continue
+		var spec := VehicleSpecScript.load_file(path)
+		assert_object(spec).override_failure_message("%s loads" % path).is_not_null()
+		for field: String in ["mass", "max_speed", "engine_scale", "brake_force", "wheel_grip"]:
+			assert_bool(spec.values.has(field)) \
+				.override_failure_message("%s defines %s" % [path, field]).is_true()
+		assert_int(spec.gear_ratios.size()).is_greater_equal(4)
+
+
+func test_the_spec_sheet_lists_the_chassis_facts() -> void:
+	var selector: PanelContainer = auto_free(preload("res://scripts/car_selector.gd").new())
+	add_child(selector)
+	var sheet: String = selector._format_attrs(
+		{"display_name": "Test Coupe"},
+		{"chassis": {"steering": "Rack and pinion", "tires_base": "195/60 R15"}})
+	assert_str(sheet).contains("Steering: Rack and pinion")
+	assert_str(sheet).contains("Tyres: 195/60 R15")

@@ -11,6 +11,13 @@ const InterfaceTheme := preload("res://scripts/interface_theme.gd")
 const Units := preload("res://scripts/units.gd")
 
 const LB_TO_KG := 0.453592
+## Spec-sheet lines of a spec's chassis section, in order: key -> label.
+const CHASSIS_LINES := {
+	"weight_distribution": "Weight distribution",
+	"steering": "Steering",
+	"brakes": "Brakes",
+	"tires_base": "Tyres",
+}
 const IN_TO_M := 0.0254
 
 ## Point the preview camera orbits, roughly the middle of a car's body.
@@ -127,9 +134,9 @@ func _format_attrs(entry: Dictionary, spec: Dictionary) -> String:
 				float(chassis.get("length_in", 0.0)) * IN_TO_M,
 				float(chassis.get("width_in", 0.0)) * IN_TO_M,
 				float(chassis.get("height_in", 0.0)) * IN_TO_M])
-		for key: String in ["weight_distribution", "tires_base", "brakes"]:
+		for key: String in CHASSIS_LINES:
 			if chassis.has(key):
-				lines.append("  %s %s" % [key.capitalize(), chassis[key]])
+				lines.append("  %s: %s" % [CHASSIS_LINES[key], chassis[key]])
 	if spec.is_empty():
 		lines.append("Stock tune")
 	return "\n".join(lines)
