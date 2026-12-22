@@ -7,11 +7,14 @@ const SceneFlowScript := preload("res://scripts/scene_flow.gd")
 const RunSessionScript := preload("res://scripts/run_session.gd")
 const ProfileStoreScript := preload("res://scripts/profile_store.gd")
 const Units := preload("res://scripts/units.gd")
+const CarSelectorScript := preload("res://scripts/car_selector.gd")
 
 var kudos_attack_button: Button
 var sprint_button: Button
 var free_drive_button: Button
 var quit_button: Button
+var car_button: Button
+var car_selector: PanelContainer
 var options_button: Button
 var options_panel: PanelContainer
 var units_button: Button
@@ -26,12 +29,14 @@ func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
 	_build_ui()
+	_build_car_selector()
 	_build_options_panel()
 	_show_records()
 	kudos_attack_button.pressed.connect(_start.bind(RunSessionScript.Mode.KUDOS_ATTACK))
 	sprint_button.pressed.connect(_start.bind(RunSessionScript.Mode.SPRINT))
 	free_drive_button.pressed.connect(_start.bind(RunSessionScript.Mode.FREE_DRIVE))
 	quit_button.pressed.connect(_on_quit_pressed)
+	car_button.pressed.connect(car_selector.open)
 	options_button.pressed.connect(func() -> void: options_panel.visible = true)
 	units_button.pressed.connect(_on_units_pressed)
 	kudos_attack_button.grab_focus.call_deferred()
@@ -86,22 +91,22 @@ func _build_ui() -> void:
 	column.set_anchors_and_offsets_preset(Control.PRESET_LEFT_WIDE)
 	column.offset_left = 72
 	column.offset_right = 72 + 460
-	column.offset_top = 40
-	column.offset_bottom = -64
+	column.offset_top = 16
+	column.offset_bottom = -48
 	column.alignment = BoxContainer.ALIGNMENT_CENTER
-	column.add_theme_constant_override("separation", 10)
+	column.add_theme_constant_override("separation", 6)
 	add_child(column)
 
 	var mark := TextureRect.new()
 	mark.texture = preload("res://assets/ui/racer-mark.svg")
 	mark.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	mark.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT
-	mark.custom_minimum_size = Vector2(44, 44)
+	mark.custom_minimum_size = Vector2(36, 36)
 	mark.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	column.add_child(mark)
 
 	column.add_child(InterfaceTheme.label("REAL STREETS  /  YOUR RACING LINE", 13, InterfaceTheme.ACCENT))
-	var title := InterfaceTheme.label("OPENSTREETMAP\nRACER", 76, InterfaceTheme.PAPER, true)
+	var title := InterfaceTheme.label("OPENSTREETMAP\nRACER", 54, InterfaceTheme.PAPER, true)
 	title.add_theme_constant_override("line_spacing", -18)
 	column.add_child(title)
 	column.add_child(InterfaceTheme.label(
@@ -117,7 +122,7 @@ func _build_ui() -> void:
 	menu.name = "Menu"
 	menu.custom_minimum_size = Vector2(360, 0)
 	menu.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
-	menu.add_theme_constant_override("separation", 8)
+	menu.add_theme_constant_override("separation", 6)
 	column.add_child(menu)
 
 	kudos_attack_button = Button.new()
@@ -138,6 +143,10 @@ func _build_ui() -> void:
 	free_drive_button.name = "FreeDriveButton"
 	menu.add_child(free_drive_button)
 
+	car_button = _mode_button("CHOOSE CAR")
+	car_button.name = "CarButton"
+	menu.add_child(car_button)
+
 	options_button = _mode_button("OPTIONS")
 	options_button.name = "OptionsButton"
 	menu.add_child(options_button)
@@ -145,7 +154,7 @@ func _build_ui() -> void:
 	quit_button = Button.new()
 	quit_button.name = "QuitButton"
 	quit_button.text = "Quit game"
-	quit_button.custom_minimum_size = Vector2(0, 34)
+	quit_button.custom_minimum_size = Vector2(0, 30)
 	quit_button.add_theme_font_size_override("font_size", 13)
 	menu.add_child(quit_button)
 
@@ -172,10 +181,17 @@ func _build_ui() -> void:
 func _mode_button(text: String) -> Button:
 	var button := Button.new()
 	button.text = text
-	button.custom_minimum_size = Vector2(0, 44)
+	button.custom_minimum_size = Vector2(0, 34)
 	button.add_theme_font_override("font", InterfaceTheme.DISPLAY)
 	button.add_theme_font_size_override("font_size", 22)
 	return button
+
+
+## The car selector overlay. Added after the rest of the UI so it draws on top.
+func _build_car_selector() -> void:
+	car_selector = CarSelectorScript.new()
+	car_selector.name = "CarSelector"
+	add_child(car_selector)
 
 
 ## The options overlay. Added after the rest of the UI so it draws on top.

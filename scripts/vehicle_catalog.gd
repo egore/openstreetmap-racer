@@ -1,0 +1,80 @@
+class_name VehicleCatalog
+extends RefCounted
+
+## The cars the player can choose from, and which one is chosen.
+##
+## res://data/vehicles/catalog.json lists one entry per car:
+##
+##   id               stable key, persisted as the player's choice
+##   display_name     shown in the car selector
+##   model            the car's scene (.glb/.blend); it must have the wheel nodes
+##                    Wheel_Front_Left/Right and Wheel_Rear_Left/Right, nose +Z,
+##                    ground at y = 0 (after model_scale/model_offset)
+##   model_scale      optional uniform scale of the model (default 1)
+##   model_offset     optional [x, y, z] position of the model (default origin)
+##   wheel_positions  { "front": [x, y, z], "rear": [x, y, z] } of the left
+##                    wheels; the right ones are mirrored
+##   spec             optional VehicleSpec JSON for the car's tuning
+##   paint            optional, true to repaint the model with CarPaint
+##
+## Adding a car is a model, an optional spec and a catalog entry; no code.
+
+const CATALOG_PATH := "res://data/vehicles/catalog.json"
+
+## Where the player's choice is stored. Tests point this at a scratch file.
+static var selection_path: String = "user://vehicle_selection.json"
+
+
+## Every catalog entry, in catalog order. Empty when the catalog is missing.
+static func entries(path: String = CATALOG_PATH) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	if not FileAccess.file_exists(path):
+		return out
+	var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(path))
+	if not parsed is Dictionary:
+		push_warning("VehicleCatalog: %s is not a JSON object" % path)
+		return out
+	for entry: Variant in (parsed as Dictionary).get("vehicles", []):
+		if entry is Dictionary:
+			out.append(entry)
+	return out
+
+
+## The entry with this id, or {} when there is none.
+static func find(id: String, path: String = CATALOG_PATH) -> Dictionary:
+	for entry: Dictionary in entries(path):
+		if String(entry.get("id", "")) == id:
+			return entry
+	return {}
+
+
+## Id of the car the player chose, or "" for the scene's own car.
+static func selected_id() -> String:
+	if not FileAccess.file_exists(selection_path):
+		return ""
+	var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(selection_path))
+	if parsed is Dictionary:
+		return String((parsed as Dictionary).get("id", ""))
+	return ""
+
+
+## The chosen car's entry, or {} for the scene's own car.
+static func selected_entry(path: String = CATALOG_PATH) -> Dictionary:
+	var id := selected_id()
+	return {} if id.is_empty() else find(id, path)
+
+
+## Remember `id` as the player's car.
+static func select(id: String) -> void:
+	var file := FileAccess.open(selection_path, FileAccess.WRITE)
+	if file == null:
+		push_warning("VehicleCatalog: cannot write %s" % selection_path)
+		return
+	file.store_string(JSON.stringify({"id": id}))
+
+
+## Read an [x, y, z] array as a Vector3, or `fallback` when it is not one.
+static func vec3(value: Variant, fallback: Vector3 = Vector3.ZERO) -> Vector3:
+	if value is Array and (value as Array).size() == 3:
+		return Vector3(float(value[0]), float(value[1]), float(value[2]))
+	return fallback

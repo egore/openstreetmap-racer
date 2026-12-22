@@ -84,6 +84,11 @@ signal assists_changed(tcs: float, abs_level: float, stability: float)
 ## bands. Empty keeps the stock tune.
 @export var vehicle_spec_path: String = ""
 
+## Drive the car chosen in the title screen's car selector (VehicleCatalog)
+## instead of this scene's own model and tune. Only the game's main scene opts
+## in; test rigs keep the car they were built with.
+@export var use_selected_vehicle: bool = false
+
 ## Tyre grip of all four wheels (VehicleWheel3D.wheel_friction_slip).
 var _wheel_grip: float = 2.0
 
@@ -355,6 +360,8 @@ func get_kudos() -> int:
 
 
 func _ready() -> void:
+	if use_selected_vehicle:
+		_apply_selected_vehicle(VehicleCatalog.selected_entry())
 	_apply_vehicle_spec()
 	# The main scene processes pause-menu input even while the world is paused.
 	process_mode = Node.PROCESS_MODE_PAUSABLE
@@ -411,6 +418,69 @@ func _apply_car_paint() -> void:
 		return
 	var painter := CarPaint.new()
 	painter.apply_to(car_mesh, paint_color)
+
+
+## Become the car of a VehicleCatalog entry: its model (unless it is the one this
+## scene already shows), physics wheel positions, paint choice and spec. An empty
+## entry, or a model that cannot be loaded or lacks the wheel nodes, keeps the
+## scene's own car.
+func _apply_selected_vehicle(entry: Dictionary) -> void:
+	if entry.is_empty():
+		return
+	var model_path := String(entry.get("model", ""))
+	if car_mesh == null or model_path != car_mesh.scene_file_path:
+		if not _swap_car_mesh(model_path, entry):
+			return
+		apply_car_paint = bool(entry.get("paint", false))
+	vehicle_spec_path = String(entry.get("spec", vehicle_spec_path))
+	var wheels: Dictionary = entry.get("wheel_positions", {})
+	if wheels.has("front") and wheels.has("rear"):
+		var front := VehicleCatalog.vec3(wheels["front"], front_left_wheel.position)
+		var rear := VehicleCatalog.vec3(wheels["rear"], rear_left_wheel.position)
+		front_left_wheel.position = front
+		front_right_wheel.position = Vector3(-front.x, front.y, front.z)
+		rear_left_wheel.position = rear
+		rear_right_wheel.position = Vector3(-rear.x, rear.y, rear.z)
+	print("CarController: driving %s" % entry.get("display_name", model_path))
+
+
+## Replace CarMesh with an instance of `model_path`, placed by the entry's
+## model_scale/model_offset. Returns false (keeping the old mesh) when the model
+## is missing or lacks one of the wheel nodes the wheels are synced to.
+func _swap_car_mesh(model_path: String, entry: Dictionary) -> bool:
+	if not ResourceLoader.exists(model_path):
+		push_warning("CarController: vehicle model %s is missing" % model_path)
+		return false
+	var scene := load(model_path) as PackedScene
+	if scene == null:
+		return false
+	var mesh := scene.instantiate() as Node3D
+	if mesh == null:
+		return false
+	for wheel_name: String in ["Wheel_Front_Right", "Wheel_Front_Left", "Wheel_Rear_Right", "Wheel_Rear_Left"]:
+		if mesh.get_node_or_null(wheel_name) == null:
+			push_warning("CarController: %s has no %s node" % [model_path, wheel_name])
+			mesh.free()
+			return false
+	mesh.name = "CarMesh"
+	mesh.scale = Vector3.ONE * float(entry.get("model_scale", 1.0))
+	mesh.position = VehicleCatalog.vec3(entry.get("model_offset", null))
+	if car_mesh != null:
+		var index := car_mesh.get_index()
+		remove_child(car_mesh)
+		car_mesh.queue_free()
+		add_child(mesh)
+		move_child(mesh, index)
+	else:
+		add_child(mesh)
+	car_mesh = mesh
+	# The model's wheel naming is mirrored relative to the physics wheels, as in
+	# the @onready lookups above.
+	front_left_wheel_mesh = mesh.get_node("Wheel_Front_Right")
+	front_right_wheel_mesh = mesh.get_node("Wheel_Front_Left")
+	rear_left_wheel_mesh = mesh.get_node("Wheel_Rear_Right")
+	rear_right_wheel_mesh = mesh.get_node("Wheel_Rear_Left")
+	return true
 
 
 ## Load vehicle_spec_path, if set, and apply what it defines over the stock tune.

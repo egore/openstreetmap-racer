@@ -1,0 +1,16 @@
+{
+  "vehicles": [
+    {
+      "id": "stock",
+      "display_name": "OSM Racer (stock)",
+      "model": "res://scenes/models/car.blend",
+      "model_scale": 0.6,
+      "model_offset": [0.0, 0.5864136, 0.0],
+      "wheel_positions": {
+        "front": [0.83, 0.321, 1.234],
+        "rear": [0.802, 0.327, -1.353]
+      },
+      "paint": true
+    }
+  ]
+}

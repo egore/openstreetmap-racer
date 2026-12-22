@@ -180,6 +180,7 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.2, 0)
 mass = 1200.0
 continuous_cd = true
 script = ExtResource("3_car")
+use_selected_vehicle = true
 
 [node name="CarMesh" parent="Car" unique_id=1017002161 instance=ExtResource("4_jyhfs")]
 transform = Transform3D(0.59999996, 0, 0, 0, 0.59999996, 0, 0, 0, 0.59999996, 0, 0.5864136, 0)
