@@ -21,3 +21,7 @@
 
 # Python
 __pycache__
+
+# Locations imported with tools/import_location.py, and their download cache
+/locations/*
+!/locations/README.md
