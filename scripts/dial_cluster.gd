@@ -17,6 +17,7 @@ extends Control
 ## Geometry is drawn with primitives so the dial stays sharp at any size.
 
 const InterfaceTheme := preload("res://scripts/interface_theme.gd")
+const Units := preload("res://scripts/units.gd")
 
 ## Emitted when the dial enters or leaves the shift-up zone, so other systems
 ## (audio, force feedback) can react to the shift light without polling.
@@ -253,11 +254,11 @@ func _draw_speed(centre: Vector2, radius: float) -> void:
 	var font := InterfaceTheme.DISPLAY
 	var speed_size := int(maxf(14.0, radius * 0.40))
 	var speed_pos := centre + Vector2(0.0, radius * 0.52)
-	_draw_centred_text(font, "%d" % int(round(_speed_kmh)), speed_size, speed_pos, text_color)
+	_draw_centred_text(font, "%d" % int(round(Units.speed_value(_speed_kmh))), speed_size, speed_pos, text_color)
 
 	var unit_size := int(maxf(9.0, radius * 0.13))
 	var unit_pos := speed_pos + Vector2(0.0, radius * 0.24)
-	_draw_centred_text(InterfaceTheme.BODY, "KM/H", unit_size, unit_pos, muted_text_color)
+	_draw_centred_text(InterfaceTheme.BODY, Units.speed_unit(), unit_size, unit_pos, muted_text_color)
 
 
 ## Assist telltales along the bottom of the cluster: TC, ABS and stability, lit

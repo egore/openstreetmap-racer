@@ -21,6 +21,7 @@ const SprintRouteScript := preload("res://scripts/sprint_route.gd")
 const CheckpointTrackerScript := preload("res://scripts/checkpoint_tracker.gd")
 const CheckpointMarkersScript := preload("res://scripts/checkpoint_markers.gd")
 const TrafficRoadNetworkScript := preload("res://scripts/traffic/traffic_road_network.gd")
+const Units := preload("res://scripts/units.gd")
 
 ## The player chose to keep driving without the clock (or no course could be
 ## planned); main drops back to free drive and frees this node.
@@ -197,8 +198,8 @@ func _attack_card(profile: ProfileStoreScript) -> Dictionary:
 		"is_new_best": profile.submit_score(key, session.score),
 		"best": "PERSONAL BEST  %s" % RunSessionScript.format_score(maxi(previous_best, session.score)),
 		"stats": [
-			["DISTANCE", "%.2f km" % (session.distance_m / 1000.0)],
-			["TOP SPEED", "%d km/h" % roundi(session.top_speed_ms * 3.6)],
+			["DISTANCE", Units.format_distance_m(session.distance_m)],
+			["TOP SPEED", Units.format_speed_kmh(session.top_speed_ms * 3.6)],
 			["DRIFTS", str(session.drifts)],
 			["NEAR MISSES", str(session.near_misses)],
 			["MISTAKES", str(session.mistakes)],
@@ -219,9 +220,9 @@ func _sprint_card(profile: ProfileStoreScript) -> Dictionary:
 		"is_new_best": profile.submit_time(key, session.elapsed),
 		"best": "PERSONAL BEST  %s" % RunSessionScript.format_race_time(previous_best),
 		"stats": [
-			["COURSE", "%.2f km" % (route.length / 1000.0)],
-			["AVERAGE SPEED", "%d km/h" % roundi(average_kmh)],
-			["TOP SPEED", "%d km/h" % roundi(session.top_speed_ms * 3.6)],
+			["COURSE", Units.format_distance_m(route.length)],
+			["AVERAGE SPEED", Units.format_speed_kmh(average_kmh)],
+			["TOP SPEED", Units.format_speed_kmh(session.top_speed_ms * 3.6)],
 			["KUDOS", RunSessionScript.format_score(session.score)],
 			["MISTAKES", str(session.mistakes)],
 			["BEST MOVE", _best_move()],

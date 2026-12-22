@@ -6,11 +6,15 @@ const InterfaceTheme := preload("res://scripts/interface_theme.gd")
 const SceneFlowScript := preload("res://scripts/scene_flow.gd")
 const RunSessionScript := preload("res://scripts/run_session.gd")
 const ProfileStoreScript := preload("res://scripts/profile_store.gd")
+const Units := preload("res://scripts/units.gd")
 
 var kudos_attack_button: Button
 var sprint_button: Button
 var free_drive_button: Button
 var quit_button: Button
+var options_button: Button
+var options_panel: PanelContainer
+var units_button: Button
 var best_label: Label
 
 ## Where records are read from. Tests point this at a scratch file before _ready.
@@ -22,11 +26,14 @@ func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
 	_build_ui()
+	_build_options_panel()
 	_show_records()
 	kudos_attack_button.pressed.connect(_start.bind(RunSessionScript.Mode.KUDOS_ATTACK))
 	sprint_button.pressed.connect(_start.bind(RunSessionScript.Mode.SPRINT))
 	free_drive_button.pressed.connect(_start.bind(RunSessionScript.Mode.FREE_DRIVE))
 	quit_button.pressed.connect(_on_quit_pressed)
+	options_button.pressed.connect(func() -> void: options_panel.visible = true)
+	units_button.pressed.connect(_on_units_pressed)
 	kudos_attack_button.grab_focus.call_deferred()
 
 
@@ -36,6 +43,15 @@ func _start(mode: RunSessionScript.Mode) -> void:
 
 func _on_quit_pressed() -> void:
 	get_tree().quit()
+
+
+func _on_units_pressed() -> void:
+	Units.set_units(Units.METRIC if Units.is_us() else Units.US)
+	_show_units()
+
+
+func _show_units() -> void:
+	units_button.text = "Units: " + ("US (mph)" if Units.is_us() else "Metric (km/h)")
 
 
 func _show_records() -> void:
@@ -122,6 +138,10 @@ func _build_ui() -> void:
 	free_drive_button.name = "FreeDriveButton"
 	menu.add_child(free_drive_button)
 
+	options_button = _mode_button("OPTIONS")
+	options_button.name = "OptionsButton"
+	menu.add_child(options_button)
+
 	quit_button = Button.new()
 	quit_button.name = "QuitButton"
 	quit_button.text = "Quit game"
@@ -156,3 +176,26 @@ func _mode_button(text: String) -> Button:
 	button.add_theme_font_override("font", InterfaceTheme.DISPLAY)
 	button.add_theme_font_size_override("font_size", 22)
 	return button
+
+
+## The options overlay. Added after the rest of the UI so it draws on top.
+func _build_options_panel() -> void:
+	options_panel = PanelContainer.new()
+	options_panel.name = "OptionsPanel"
+	options_panel.set_anchors_and_offsets_preset(Control.PRESET_CENTER)
+	options_panel.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	options_panel.grow_vertical = Control.GROW_DIRECTION_BOTH
+	options_panel.visible = false
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 10)
+	options_panel.add_child(box)
+	box.add_child(InterfaceTheme.label("OPTIONS", 28, InterfaceTheme.PAPER, true))
+	units_button = Button.new()
+	units_button.name = "UnitsButton"
+	box.add_child(units_button)
+	_show_units()
+	var back := Button.new()
+	back.text = "Back"
+	back.pressed.connect(func() -> void: options_panel.visible = false)
+	box.add_child(back)
+	add_child(options_panel)
