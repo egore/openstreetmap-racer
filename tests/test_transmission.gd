@@ -226,3 +226,37 @@ func test_gear_ratio_rises_within_each_gear() -> void:
 		.override_failure_message("low end of 3rd gear ratio < 0.15").is_less(0.15)
 	assert_float(ratio_high) \
 		.override_failure_message("high end of 3rd gear ratio > 0.85").is_greater(0.85)
+
+
+# ─── Real gearbox ratios ─────────────────────────────────────────────────────
+
+func test_gear_ratios_set_the_bands_and_gear_count() -> void:
+	var tx := _make()
+	# A four-speed automatic: every gear runs to the same redline.
+	tx.set_gear_ratios(PackedFloat32Array([3.06, 1.63, 1.0, 0.7]))
+	assert_int(tx.forward_gear_count).is_equal(4)
+	assert_int(tx.gear_for_speed(MAX_SPEED, MAX_SPEED)) \
+		.override_failure_message("top speed is in the top (4th) gear").is_equal(4)
+	var top_of_first := MAX_SPEED * 0.7 / 3.06
+	assert_int(tx.gear_for_speed(top_of_first - 0.5, MAX_SPEED)) \
+		.override_failure_message("just below 1st's redline speed -> 1st").is_equal(1)
+	assert_int(tx.gear_for_speed(top_of_first + 0.5, MAX_SPEED)) \
+		.override_failure_message("just above 1st's redline speed -> 2nd").is_equal(2)
+
+
+func test_gear_ratios_follow_a_retuned_top_speed() -> void:
+	var tx := _make()
+	tx.set_gear_ratios(PackedFloat32Array([3.0, 1.5]))
+	# 2nd tops out at max, 1st at half of it, whatever the max is.
+	assert_int(tx.gear_for_speed(MAX_SPEED * 0.45, MAX_SPEED)).is_equal(1)
+	assert_int(tx.gear_for_speed(MAX_SPEED * 0.45, MAX_SPEED * 0.5)).is_equal(2)
+
+
+func test_invalid_gear_ratios_restore_the_default() -> void:
+	var tx := _make()
+	tx.set_gear_ratios(PackedFloat32Array([3.0, 1.5]))
+	tx.set_gear_ratios(PackedFloat32Array([1.0, 2.0]))
+	assert_int(tx.forward_gear_count) \
+		.override_failure_message("rising ratios are rejected") \
+		.is_equal(Transmission.FORWARD_GEAR_COUNT)
+	assert_int(tx.gear_for_speed(MAX_SPEED, MAX_SPEED)).is_equal(Transmission.FORWARD_GEAR_COUNT)

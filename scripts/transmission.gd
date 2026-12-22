@@ -12,9 +12,9 @@ extends RefCounted
 ## Gear numbering convention used throughout the project:
 ##   -1 = reverse
 ##    0 = neutral (stationary / coasting through the clutch zone)
-##  1..N = forward gears (N = forward_gear_count, default 6)
+##  1..N = forward gears (N = forward_gear_count, default FORWARD_GEAR_COUNT)
 
-## Number of forward gears. A real car layout: 6 forward + 1 reverse.
+## Default number of forward gears. A real car layout: 6 forward + 1 reverse.
 const FORWARD_GEAR_COUNT := 6
 
 ## Special gear indices so callers don't pass around magic numbers.
@@ -33,6 +33,13 @@ var gear_spacing: float = 1.15
 ## instead of flickering into 1st while sitting still.
 var neutral_speed_threshold: float = 1.0
 
+## Number of forward gears in use: FORWARD_GEAR_COUNT, or as many as the ratios
+## given to set_gear_ratios().
+var forward_gear_count: int = FORWARD_GEAR_COUNT
+
+## Real gearbox ratios, 1st gear first, or empty for the geometric default.
+var _gear_ratios: PackedFloat32Array = PackedFloat32Array()
+
 ## Upper speed boundary (km/h) of each forward gear, index 0 = 1st gear.
 ## Built once from max_speed; the last entry always equals max_speed.
 var _upshift_points: PackedFloat32Array = PackedFloat32Array()
@@ -48,28 +55,52 @@ var _built_for_max_speed: float = -1.0
 ## proportional to gear_spacing^i. We normalise those widths so the cumulative
 ## sum of all six lands exactly on max_speed_kmh, guaranteeing 6th gear tops out
 ## at the car's real maximum with no gaps or overlap.
+##
+## With gear ratios from set_gear_ratios() the bands come from the gearbox
+## instead: every gear runs to the same redline, so the top of gear i is
+## max_speed * top_ratio / ratio_i and the top gear still ends at max_speed.
 func build_for_max_speed(max_speed_kmh: float) -> void:
 	_built_for_max_speed = max_speed_kmh
-	_upshift_points.resize(FORWARD_GEAR_COUNT)
+	_upshift_points.resize(forward_gear_count)
+	if not _gear_ratios.is_empty():
+		var top_ratio := _gear_ratios[forward_gear_count - 1]
+		for i: int in forward_gear_count:
+			_upshift_points[i] = max_speed_kmh * top_ratio / _gear_ratios[i]
+		return
 
 	# Relative width of each gear band, e.g. [1, 1.28, 1.64, ...].
 	var weights := PackedFloat32Array()
-	weights.resize(FORWARD_GEAR_COUNT)
+	weights.resize(forward_gear_count)
 	var total_weight := 0.0
-	for i in FORWARD_GEAR_COUNT:
+	for i: int in forward_gear_count:
 		var w: float = pow(gear_spacing, float(i))
 		weights[i] = w
 		total_weight += w
 
 	# Convert widths into cumulative upper-speed boundaries scaled to max_speed.
 	var cumulative := 0.0
-	for i in FORWARD_GEAR_COUNT:
+	for i: int in forward_gear_count:
 		cumulative += weights[i]
 		_upshift_points[i] = max_speed_kmh * (cumulative / total_weight)
 
 
+## Use a real gearbox's ratios (1st gear first, each smaller than the one before)
+## for the gear bands, and as many forward gears as there are ratios. Fewer than
+## two ratios, or ratios that do not fall gear by gear, restore the geometric
+## default with FORWARD_GEAR_COUNT gears.
+func set_gear_ratios(ratios: PackedFloat32Array) -> void:
+	var valid := ratios.size() >= 2
+	for i: int in range(1, ratios.size()):
+		if ratios[i] <= 0.0 or ratios[i] >= ratios[i - 1]:
+			valid = false
+	_gear_ratios = ratios.duplicate() if valid else PackedFloat32Array()
+	forward_gear_count = _gear_ratios.size() if valid else FORWARD_GEAR_COUNT
+	# Rebuild on the next query.
+	_built_for_max_speed = -1.0
+
+
 ## Returns the current gear for a signed forward speed (km/h).
-##   forward_speed_kmh > 0 -> moving forward, returns 1..FORWARD_GEAR_COUNT
+##   forward_speed_kmh > 0 -> moving forward, returns 1..forward_gear_count
 ##   forward_speed_kmh < 0 -> moving backward, returns GEAR_REVERSE
 ##   |forward_speed_kmh| below the neutral threshold -> GEAR_NEUTRAL
 ##
@@ -85,10 +116,10 @@ func gear_for_speed(forward_speed_kmh: float, max_speed_kmh: float) -> int:
 		return GEAR_NEUTRAL
 
 	# Find the first gear whose upper boundary the speed has not yet exceeded.
-	for i in FORWARD_GEAR_COUNT:
+	for i: int in forward_gear_count:
 		if forward_speed_kmh <= _upshift_points[i]:
 			return i + 1
-	return FORWARD_GEAR_COUNT
+	return forward_gear_count
 
 
 ## Returns 0..1 indicating how far through the current gear band the car
