@@ -282,7 +282,7 @@ def bake(
     span = max(max_elev - min_elev, 1e-6)
     norm = ((resized - min_elev) / span * 65535.0).round().astype("uint16")
 
-    Image.fromarray(norm, mode="I;16").save(out_png)
+    Image.fromarray(norm).save(out_png)
 
     meta = {
         "min_lon": min_lon,
