@@ -160,6 +160,7 @@ script = ExtResource("9_lamps")
 
 [node name="OSMTileManager" type="Node3D" parent="." unique_id=1042673340]
 script = ExtResource("2_tile")
+use_selected_location = true
 street_lamp_lights_path = NodePath("../StreetLampLights")
 
 [node name="GrassField" type="Node3D" parent="." unique_id=1042673347]

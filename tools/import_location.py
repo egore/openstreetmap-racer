@@ -17,8 +17,9 @@ Creates locations/<name>/ containing:
     map.dem.json   heightmap metadata
     location.json  name, bounds, sources, smoothing and validation summary
 
---activate copies the map files over data/map.*, which is the map the game
-loads.
+The title screen's MAP menu lists every folder under locations/ that has a
+map.osm. --activate additionally copies the map files over data/map.*, the
+sample map the game loads by default.
 
 Downloads are cached in locations/.cache/, so re-runs are fast and work offline
 after the first fetch. Copernicus tiles are ~40 MB each. Overpass is tried on a

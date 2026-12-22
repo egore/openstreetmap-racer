@@ -8,6 +8,7 @@ const RunSessionScript := preload("res://scripts/run_session.gd")
 const ProfileStoreScript := preload("res://scripts/profile_store.gd")
 const Units := preload("res://scripts/units.gd")
 const CarSelectorScript := preload("res://scripts/car_selector.gd")
+const LocationStoreScript := preload("res://scripts/location_store.gd")
 
 var kudos_attack_button: Button
 var sprint_button: Button
@@ -15,6 +16,9 @@ var free_drive_button: Button
 var quit_button: Button
 var car_button: Button
 var car_selector: PanelContainer
+var map_button: Button
+var map_panel: PanelContainer
+var map_list: ItemList
 var options_button: Button
 var options_panel: PanelContainer
 var units_button: Button
@@ -30,6 +34,7 @@ func _ready() -> void:
 	Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
 	_build_ui()
 	_build_car_selector()
+	_build_map_panel()
 	_build_options_panel()
 	_show_records()
 	kudos_attack_button.pressed.connect(_start.bind(RunSessionScript.Mode.KUDOS_ATTACK))
@@ -37,6 +42,8 @@ func _ready() -> void:
 	free_drive_button.pressed.connect(_start.bind(RunSessionScript.Mode.FREE_DRIVE))
 	quit_button.pressed.connect(_on_quit_pressed)
 	car_button.pressed.connect(car_selector.open)
+	map_button.pressed.connect(func() -> void: map_panel.visible = true)
+	map_list.item_selected.connect(_on_map_selected)
 	options_button.pressed.connect(func() -> void: options_panel.visible = true)
 	units_button.pressed.connect(_on_units_pressed)
 	kudos_attack_button.grab_focus.call_deferred()
@@ -53,6 +60,20 @@ func _on_quit_pressed() -> void:
 func _on_units_pressed() -> void:
 	Units.set_units(Units.METRIC if Units.is_us() else Units.US)
 	_show_units()
+
+
+func _on_map_selected(index: int) -> void:
+	LocationStoreScript.select(LocationStoreScript.available()[index])
+	map_panel.visible = false
+	_show_map()
+
+
+func _show_map() -> void:
+	map_button.text = "MAP: " + _map_name(LocationStoreScript.selected()).to_upper()
+
+
+static func _map_name(location: String) -> String:
+	return "Sample map" if location == LocationStoreScript.DEFAULT else location
 
 
 func _show_units() -> void:
@@ -147,6 +168,10 @@ func _build_ui() -> void:
 	car_button.name = "CarButton"
 	menu.add_child(car_button)
 
+	map_button = _mode_button("")
+	map_button.name = "MapButton"
+	menu.add_child(map_button)
+
 	options_button = _mode_button("OPTIONS")
 	options_button.name = "OptionsButton"
 	menu.add_child(options_button)
@@ -192,6 +217,41 @@ func _build_car_selector() -> void:
 	car_selector = CarSelectorScript.new()
 	car_selector.name = "CarSelector"
 	add_child(car_selector)
+
+
+## The map chooser: the sample map plus every imported location. Docked on the
+## right so the menu stays visible. Added after the rest of the UI so it draws
+## on top.
+func _build_map_panel() -> void:
+	map_panel = PanelContainer.new()
+	map_panel.name = "MapPanel"
+	map_panel.set_anchors_preset(Control.PRESET_CENTER_RIGHT)
+	map_panel.offset_left = -360
+	map_panel.offset_right = -48
+	map_panel.offset_top = -180
+	map_panel.offset_bottom = 180
+	map_panel.visible = false
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 8)
+	map_panel.add_child(box)
+	box.add_child(InterfaceTheme.label("CHOOSE MAP", 24, InterfaceTheme.PAPER, true))
+	map_list = ItemList.new()
+	map_list.name = "MapList"
+	map_list.custom_minimum_size = Vector2(0, 200)
+	map_list.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	var locations := LocationStoreScript.available()
+	for location: String in locations:
+		map_list.add_item(_map_name(location))
+	map_list.select(maxi(0, locations.find(LocationStoreScript.selected())))
+	box.add_child(map_list)
+	box.add_child(InterfaceTheme.label(
+		"Import more with tools/import_location.py", 12, InterfaceTheme.MUTED))
+	var back := Button.new()
+	back.text = "Back"
+	back.pressed.connect(func() -> void: map_panel.visible = false)
+	box.add_child(back)
+	add_child(map_panel)
+	_show_map()
 
 
 ## The options overlay. Added after the rest of the UI so it draws on top.

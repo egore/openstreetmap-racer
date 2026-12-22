@@ -32,10 +32,10 @@ class OSMData:
 
 ## Parse an .osm file into structured data.
 ##
-## When apply_elevation is true, a HeightProvider is loaded from the default
-## DEM heightmap (data/map.dem.png + data/map.dem.json) and every node's
-## local_pos.y is lifted to its terrain elevation. When no DEM is present, or
-## apply_elevation is false, the world stays flat at y=0.
+## When apply_elevation is true, a HeightProvider is loaded from the DEM
+## heightmap of the file (see dem_paths_for) and every node's local_pos.y is
+## lifted to its terrain elevation. When no DEM is present, or apply_elevation is
+## false, the world stays flat at y=0.
 static func parse_file(path: String, apply_elevation: bool = true) -> OSMData:
 	var data := OSMData.new()
 	var file := FileAccess.open(path, FileAccess.READ)
@@ -147,13 +147,25 @@ static func parse_file(path: String, apply_elevation: bool = true) -> OSMData:
 	# Lift nodes onto the terrain when a DEM heightmap is available.
 	if apply_elevation:
 		data.height_provider = HeightProvider.new()
-		if data.height_provider.load_from_files(data.center_lat, data.center_lon):
+		var dem := dem_paths_for(path)
+		if data.height_provider.load_from_files(data.center_lat, data.center_lon, dem[0], dem[1]):
 			for node: OSMNode in data.nodes.values():
 				# Sample by lat/lon so elevation is independent of any rounding
 				# in the local-meter projection.
 				node.local_pos.y = data.height_provider.sample_latlon(node.lat, node.lon)
 
 	return data
+
+## The heightmap (.dem.png) and its metadata (.dem.json) for an .osm file: the
+## pair next to it with the same name (locations/x/map.osm ->
+## locations/x/map.dem.png), or the default data/map.dem.* when there is none.
+static func dem_paths_for(osm_path: String) -> PackedStringArray:
+	var stem := osm_path.get_basename()
+	var png := stem + ".dem.png"
+	var json := stem + ".dem.json"
+	if FileAccess.file_exists(json) and (FileAccess.file_exists(png) or ResourceLoader.exists(png)):
+		return PackedStringArray([png, json])
+	return PackedStringArray([HeightProvider.DEFAULT_HEIGHTMAP_PATH, HeightProvider.DEFAULT_META_PATH])
 
 ## Convert lat/lon to local meter-based coordinates (Y-up, X=east, Z=south)
 static func _latlon_to_local(lat: float, lon: float, ref_lat: float, ref_lon: float) -> Vector3:

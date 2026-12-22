@@ -26,6 +26,7 @@ const TileStreamingPipelineScript := preload("res://scripts/tile_streaming_pipel
 const TerrainShader: Shader = preload("res://scripts/shaders/terrain.gdshader")
 # Tags tile geometry onto the grass mask layer (see GrassField).
 const GrassFieldScript := preload("res://scripts/grass_field.gd")
+const LocationStoreScript := preload("res://scripts/location_store.gd")
 
 ## Emitted once the OSM file has been parsed and the spatial index is ready.
 signal data_loaded(osm_data: OSMParser.OSMData)
@@ -39,6 +40,10 @@ signal tile_unloaded(tile_key: Vector2i)
 ## it contains a manifest.json the manager streams from disk (country-scale);
 ## otherwise it falls back to loading osm_file_path whole (small-map path).
 @export var tile_cache_dir: String = "res://data/tiles"
+## Drive the map chosen on the title screen (LocationStore) instead of
+## osm_file_path. An imported location replaces the sample map, so the sample's
+## baked tile cache is not used for it. Only the game's main scene opts in.
+@export var use_selected_location: bool = false
 @export var tile_size: float = 200.0  # meters per tile edge (disk cache overrides)
 @export var load_radius: int = 2      # tiles in each direction to keep loaded
 @export var unload_radius: int = 3    # tiles beyond this are freed
@@ -180,6 +185,10 @@ func _ready() -> void:
 		SurfaceHandler.new(),
 	]
 
+	if use_selected_location:
+		osm_file_path = LocationStoreScript.osm_path()
+		if LocationStoreScript.selected() != LocationStoreScript.DEFAULT:
+			tile_cache_dir = osm_file_path.get_base_dir().path_join("tiles")
 	_load_osm_data()
 
 ## Parse a tile AND solve its road junctions, off the main thread.

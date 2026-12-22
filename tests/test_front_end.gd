@@ -12,6 +12,7 @@ const STUB_WORLD := "res://tests/fixtures/stub_world.tscn"
 const RunSessionScript := preload("res://scripts/run_session.gd")
 const ProfileStoreScript := preload("res://scripts/profile_store.gd")
 const Units := preload("res://scripts/units.gd")
+const LocationStoreScript := preload("res://scripts/location_store.gd")
 
 var _previous_scene: Node
 
@@ -140,3 +141,21 @@ func test_title_options_switch_the_units() -> void:
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(Units.settings_path))
 	Units.settings_path = saved_path
 	Units.reset()
+
+
+func test_title_map_chooser_lists_the_sample_map() -> void:
+	var saved_path := LocationStoreScript.settings_path
+	LocationStoreScript.settings_path = "user://_test_title_location.json"
+	LocationStoreScript.reset()
+	var title := _make_title("user://_test_no_profile.cfg")
+	await _frames(2)
+	assert_str(title.map_button.text).is_equal("MAP: SAMPLE MAP")
+	assert_str(title.map_list.get_item_text(0)).is_equal("Sample map")
+	title.map_button.pressed.emit()
+	assert_bool(title.map_panel.visible).is_true()
+	title.map_list.item_selected.emit(0)
+	assert_bool(title.map_panel.visible).is_false()
+	assert_str(LocationStoreScript.selected()).is_equal(LocationStoreScript.DEFAULT)
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(LocationStoreScript.settings_path))
+	LocationStoreScript.settings_path = saved_path
+	LocationStoreScript.reset()
