@@ -54,6 +54,12 @@ var _backdrop: Layer
 var _map_mask: Layer
 var _map_content: Layer
 
+const Units := preload("res://scripts/units.gd")
+
+## Length of the scale bar: a round 100 m, or 500 ft with US units.
+const SCALE_BAR_METRIC_M := 100.0
+const SCALE_BAR_US_M := 152.4
+
 # Colors
 const BG_COLOR := Color(0.067, 0.098, 0.11, 0.95)
 const ROAD_COLOR := Color("80918e")
@@ -398,7 +404,20 @@ func _draw() -> void:
 	# See _draw_north_arrow() / _world_to_minimap() for the direction math.
 	_draw_north_arrow(car_angle, radius)
 
+	_draw_scale_bar(scale_factor, radius)
+
 	draw_set_transform(Vector2.ZERO)
+
+
+## A labelled bar of SCALE_BAR_* length along the bottom-left of the map, in the
+## player's display units, so distances on the map can be judged at a glance.
+func _draw_scale_bar(scale_factor: float, radius: float) -> void:
+	var bar_m := SCALE_BAR_US_M if Units.is_us() else SCALE_BAR_METRIC_M
+	var start := Vector2(-radius + 12.0, radius - 14.0)
+	var end := start + Vector2(bar_m * scale_factor, 0.0)
+	draw_line(start, end, BORDER_COLOR, 2.0, true)
+	draw_string(ThemeDB.fallback_font, start + Vector2(0.0, -5.0),
+		Units.format_short_m(bar_m), HORIZONTAL_ALIGNMENT_LEFT, -1, 11, BORDER_COLOR)
 
 
 ## The gates still to come and, when the next gate is beyond the map's edge, a
