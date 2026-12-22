@@ -182,6 +182,24 @@ def print_tiles(bounds: tuple[float, float, float, float], resolution: str) -> N
     print("uv run tools/bake_dem.py %s --source \"Copernicus GLO-30\"" % dem_flags)
 
 
+def median_smooth(arr: "np.ndarray", window: int, passes: int) -> "np.ndarray":
+    """Median filter (numpy only). Kills DSM building/bridge spikes while
+    preserving real terrain edges like river bluffs. Window is in output
+    pixels; at width 512 over ~3.2 km, 1 px ~ 6.25 m, so window 5 ~ 31 m."""
+    import numpy as np
+    if window < 3 or passes < 1:
+        return arr
+    if window % 2 == 0:
+        window += 1
+    pad = window // 2
+    out = arr
+    for _ in range(passes):
+        padded = np.pad(out, pad, mode="edge")
+        windows = np.lib.stride_tricks.sliding_window_view(padded, (window, window))
+        out = np.median(windows.reshape(*windows.shape[:2], -1), axis=2)
+    return out
+
+
 def bake(
     dem_paths: list[Path],
     bounds: tuple[float, float, float, float],
@@ -189,6 +207,8 @@ def bake(
     out_json: Path,
     source: str,
     width: int,
+    smooth_window: int = 0,
+    smooth_passes: int = 1,
 ) -> None:
     try:
         import numpy as np
@@ -249,6 +269,15 @@ def bake(
     min_elev = float(valid.min())
     max_elev = float(valid.max())
     resized = np.clip(resized, min_elev, max_elev)
+    if smooth_window >= 3 and smooth_passes >= 1:
+        before = resized.copy()
+        resized = median_smooth(resized, smooth_window, smooth_passes)
+        changed = np.abs(resized - before)
+        print(f"Smoothing: median window {smooth_window}px x{smooth_passes} pass(es); "
+              f"mean |change| {changed.mean():.2f} m, max {changed.max():.1f} m, "
+              f"{(changed > 2).mean():.1%} of pixels moved >2 m")
+        min_elev = float(resized.min())
+        max_elev = float(resized.max())
 
     span = max(max_elev - min_elev, 1e-6)
     norm = ((resized - min_elev) / span * 65535.0).round().astype("uint16")
@@ -293,6 +322,12 @@ def main(argv: list[str] | None = None) -> int:
                    help="Heightmap width in pixels (default: 512).")
     p.add_argument("--source", default="Copernicus GLO-30",
                    help="Source label stored in metadata.")
+    p.add_argument("--smooth", type=int, default=0, metavar="PX",
+                   help="Median-filter window in output pixels to remove DSM "
+                        "building spikes (default: 0 = off; 5 is ~31 m at "
+                        "width 512).")
+    p.add_argument("--smooth-passes", type=int, default=1,
+                   help="Median-filter passes (default: 1).")
     args = p.parse_args(argv)
 
     if args.bounds:
@@ -315,7 +350,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"DEM not found: {dem}", file=sys.stderr)
             return 1
 
-    bake(args.dem, bounds, args.out_png, args.out_json, args.source, args.width)
+    bake(args.dem, bounds, args.out_png, args.out_json, args.source, args.width,
+         args.smooth, args.smooth_passes)
     return 0
 
 
