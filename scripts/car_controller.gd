@@ -78,6 +78,15 @@ signal assists_changed(tcs: float, abs_level: float, stability: float)
 ## against the flat-shaded look, and a safety valve if a re-export changes names).
 @export var apply_car_paint: bool = true
 
+## Optional vehicle spec JSON (see VehicleSpec and data/vehicles/). Whatever the
+## spec defines overrides the arcade tuning above at startup: mass, top speed,
+## engine and brake force, steering feel, tyre grip, driver aids, paint and gear
+## bands. Empty keeps the stock tune.
+@export var vehicle_spec_path: String = ""
+
+## Tyre grip of all four wheels (VehicleWheel3D.wheel_friction_slip).
+var _wheel_grip: float = 2.0
+
 @onready var front_left_wheel: VehicleWheel3D = $FrontLeftWheel
 @onready var front_right_wheel: VehicleWheel3D = $FrontRightWheel
 @onready var rear_left_wheel: VehicleWheel3D = $RearLeftWheel
@@ -346,6 +355,7 @@ func get_kudos() -> int:
 
 
 func _ready() -> void:
+	_apply_vehicle_spec()
 	# The main scene processes pause-menu input even while the world is paused.
 	process_mode = Node.PROCESS_MODE_PAUSABLE
 	center_of_mass_mode = RigidBody3D.CENTER_OF_MASS_MODE_CUSTOM
@@ -403,6 +413,39 @@ func _apply_car_paint() -> void:
 	painter.apply_to(car_mesh, paint_color)
 
 
+## Load vehicle_spec_path, if set, and apply what it defines over the stock tune.
+## Runs before the wheels, steering, aids and gearbox are set up, which all read
+## the tuning fields it changes.
+func _apply_vehicle_spec() -> void:
+	var spec := VehicleSpec.load_file(vehicle_spec_path)
+	if spec == null:
+		return
+	var v := spec.values
+	mass = v.get("mass", mass)
+	max_speed = v.get("max_speed", max_speed)
+	if v.has("engine_scale"):
+		var engine_scale: float = v["engine_scale"]
+		engine_force_value *= engine_scale
+		reverse_engine_force *= engine_scale
+	brake_force_value = v.get("brake_force", brake_force_value)
+	max_steer_angle = v.get("max_steer_angle", max_steer_angle)
+	steering_rate = v.get("steering_rate", steering_rate)
+	steering_return_rate = v.get("steering_return_rate", steering_return_rate)
+	handbrake_rear_friction = v.get("handbrake_rear_friction", handbrake_rear_friction)
+	_wheel_grip = v.get("wheel_grip", _wheel_grip)
+	if not spec.driver_aids:
+		traction_control_enabled = false
+		abs_enabled = false
+		stability_control_enabled = false
+	if spec.paint_color != null:
+		paint_color = spec.paint_color
+	if not spec.gear_ratios.is_empty():
+		_transmission.set_gear_ratios(spec.gear_ratios)
+	print("CarController: vehicle spec %s applied (mass %d kg, engine force %d)" % [
+		spec.display_name if not spec.display_name.is_empty() else vehicle_spec_path,
+		roundi(mass), roundi(engine_force_value)])
+
+
 func _setup_wheels() -> void:
 	for wheel in [front_left_wheel, front_right_wheel, rear_left_wheel, rear_right_wheel]:
 		wheel.wheel_radius = 0.315
@@ -411,7 +454,7 @@ func _setup_wheels() -> void:
 		wheel.suspension_stiffness = 30.0
 		wheel.damping_compression = 2.5
 		wheel.damping_relaxation = 3.5
-		wheel.wheel_friction_slip = 2.0
+		wheel.wheel_friction_slip = _wheel_grip
 		wheel.suspension_max_force = 12000.0
 		# Roll influence transfers lateral grip into body roll torque. Near 0 keeps the
 		# tyres planted instead of levering the chassis over in hard corners.
