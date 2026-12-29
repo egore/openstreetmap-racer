@@ -32,6 +32,8 @@ const RoadProfileScript := preload("res://scripts/road_profile.gd")
 const RoadNetworkContextScript := preload("res://scripts/road_network_context.gd")
 const RoadJunctionSolverScript := preload("res://scripts/road_junction_solver.gd")
 const RoadCentrelineScript := preload("res://scripts/road_centreline.gd")
+const RoadElevationScript := preload("res://scripts/road_elevation.gd")
+const BridgeStructureScript := preload("res://scripts/bridge_structure.gd")
 
 ## The solved intersection layout for the tile being built. Set by the tile
 ## manager before dispatching this tile's way builds; when null, roads are built
@@ -48,6 +50,18 @@ const SIDEWALK_WIDTH := RoadProfileScript.SIDEWALK_WIDTH
 const SIDEWALK_HEIGHT := RoadProfileScript.SIDEWALK_HEIGHT
 const SIDEWALK_COLOR := RoadProfileScript.SIDEWALK_COLOR
 const SIDEWALK_BASE_Y := 0.0
+
+## A deck this far above the ground or more is flat across its width; closer in it
+## takes on the terrain's cross-slope, so a ramp meets the ground without a step.
+const DECK_FLAT_LIFT := 0.5
+
+## A ribbon segment with both ends this close to the ground is conformed to the
+## terrain like any other road, rather than laid as a plain quad.
+const GROUNDED_LIFT := 0.05
+
+## Distance along the way at which each span returned by _split_at_junctions
+## starts, in the same order. Set by that call.
+var _span_starts := PackedFloat32Array()
 
 ## The trim budget and shortest drawable span are shared with the junction
 ## solver, which fits its caps to the same rule so a ribbon ends exactly where
@@ -93,8 +107,22 @@ func build_road(way: OSMParser.OSMWay, osm_data: OSMParser.OSMData) -> MeshInsta
 		# than the intersections it connects. The caps cover that ground.
 		return null
 
-	# Subdivide long segments so each span follows the terrain.
-	if terrain_grid_step > 0.0:
+	# A bridge, or a road ramping up to one, rides at the height its plan gives
+	# it; every other road follows the terrain.
+	var plan := _elevation_plan(way, osm_data)
+	var ground_fn := _ground_callable()
+	if plan != null:
+		var step := RoadElevationScript.STATION_STEP
+		if plan.kind == RoadElevationScript.KIND_APPROACH and terrain_grid_step > 0.0:
+			step = minf(step, terrain_grid_step)
+		var lifted: Array = []
+		for k: int in range(spans.size()):
+			lifted.append(plan.elevate(
+				RoadElevationScript.subdivide_xz(spans[k], step),
+				_span_starts[k], ground_fn))
+		spans = lifted
+	elif terrain_grid_step > 0.0:
+		# Subdivide long segments so each span follows the terrain.
 		var draped: Array = []
 		for span: PackedVector3Array in spans:
 			draped.append(PolygonUtils.subdivide_polyline_to_terrain(
@@ -180,6 +208,7 @@ func build_road(way: OSMParser.OSMWay, osm_data: OSMParser.OSMData) -> MeshInsta
 	if parts.is_empty():
 		return null  # way doesn't actually enter this tile
 
+	var decks: Array = []
 	for part: PackedVector3Array in parts:
 		var part_pts: PackedVector3Array = part
 		if part_pts.size() < 2:
@@ -187,23 +216,58 @@ func build_road(way: OSMParser.OSMWay, osm_data: OSMParser.OSMData) -> MeshInsta
 		# Along-distance offset for this part = distance from the way start to the
 		# part's first point, so lane/crossing markings line up across the clip.
 		var part_along0 := _along_at_point(points, along_at, part_pts[0])
-		_emit_road_ribbon(
+		var deck := _emit_road_ribbon(
 			st, sidewalk_st, part_pts, width, part_along0,
-			has_left_sidewalk, has_right_sidewalk, conform)
+			has_left_sidewalk, has_right_sidewalk, conform, plan != null)
+		if plan != null:
+			decks.append(deck)
 
 	var mesh := st.commit()
 	if has_left_sidewalk or has_right_sidewalk:
 		mesh = sidewalk_st.commit(mesh)
 
 	mesh_instance.mesh = mesh
-	# Bridges/tunnels ride above or below ground level. Applying the offset to
-	# the NODE (rather than baking it into every vertex) keeps the geometry in
-	# the same world frame as the terrain sampling that produced it, and lets a
-	# bridge deck be raised without re-draping it onto the ground it spans.
-	var layer_y := RoadProfileScript.layer_offset(way)
-	if layer_y != 0.0:
-		mesh_instance.position.y = layer_y
+	if plan != null:
+		_add_structure(mesh_instance, decks, plan, ground_fn, BridgeStructureScript.STYLE_ROAD)
 	return mesh_instance
+
+
+## The vertical plan of a way, or null when it runs on the ground. In a streamed
+## world the tile's road network has planned every elevated way among its halo; a
+## builder used on its own plans a bridge by itself, with nothing to clear but the
+## ground.
+func _elevation_plan(way: OSMParser.OSMWay, osm_data: OSMParser.OSMData) -> RoadElevationScript.Plan:
+	if network != null:
+		return network.elevation_of(way.id)
+	if not RoadProfileScript.is_bridge(way):
+		return null
+	return RoadElevationScript.plan([way], osm_data.nodes, _ground_callable()).plan_for(way.id)
+
+
+## `func(x, z) -> float` for the terrain this builder drapes onto, or an invalid
+## Callable in a flat world.
+func _ground_callable() -> Callable:
+	if height_provider != null and height_provider.is_ready():
+		return Callable(height_provider, "sample_mesh_height")
+	return Callable()
+
+
+## Terrain height under a point (0 in a flat world).
+func _ground_y(x: float, z: float) -> float:
+	if height_provider != null and height_provider.is_ready():
+		return height_provider.sample_mesh_height(x, z)
+	return 0.0
+
+
+## Hang the structure of an elevated way under its ribbon.
+func _add_structure(
+		parent: Node3D, decks: Array, plan: RoadElevationScript.Plan,
+		ground_fn: Callable, style: int) -> void:
+	var kind := BridgeStructureScript.KIND_BRIDGE if plan.is_bridge() \
+		else BridgeStructureScript.KIND_EMBANKMENT
+	var structure := BridgeStructureScript.build(decks, kind, ground_fn, style)
+	if structure != null:
+		parent.add_child(structure)
 
 
 ## Distance along the centreline to each of the way's nodes, -1 where missing.
@@ -241,6 +305,7 @@ func _trim_at_way_start(way: OSMParser.OSMWay) -> float:
 func _split_at_junctions(
 		points: PackedVector3Array, way: OSMParser.OSMWay,
 		line: RoadCentrelineScript) -> Array:
+	_span_starts = PackedFloat32Array([0.0])
 	if network == null or points.size() < 2 or way.node_ids.is_empty():
 		return [points] as Array
 
@@ -268,6 +333,7 @@ func _split_at_junctions(
 	if cuts.is_empty():
 		return [points] as Array
 
+	_span_starts = PackedFloat32Array()
 	var total := 0.0
 	for i: int in range(points.size() - 1):
 		total += _xz_distance(points[i], points[i + 1])
@@ -317,6 +383,7 @@ func _append_span(
 		# already cover this ground, so dropping it is both cheaper and correct.
 		return
 	spans.append(_slice_polyline(points, a, b))
+	_span_starts.append(a)
 
 
 ## The portion of a polyline between two distances along it, with exact
@@ -445,10 +512,15 @@ static func _xz_distance(a: Vector3, b: Vector3) -> float:
 ## was clipped into several in-tile parts can build each with its own along-offset
 ## while sharing one mesh/material. `along0` is the metres-from-way-start of
 ## part_pts[0], so lane/crossing marking UVs stay aligned after clipping.
+##
+## With `elevated` the points carry the deck's own height (see RoadElevation) and
+## the surface is laid at it rather than draped on the terrain; the edges and how
+## far each station is above the ground are returned for the structure under it.
 func _emit_road_ribbon(
 		st: SurfaceTool, sidewalk_st: SurfaceTool,
 		part_pts: PackedVector3Array, width: float, along0: float,
-		has_left_sidewalk: bool, has_right_sidewalk: bool, conform: bool) -> void:
+		has_left_sidewalk: bool, has_right_sidewalk: bool, conform: bool,
+		elevated: bool = false) -> Dictionary:
 	var half_w := width / 2.0
 	var miter_limit := 2.0  # clamp miter to avoid spikes on very sharp turns
 	var n_pts := part_pts.size()
@@ -467,8 +539,10 @@ func _emit_road_ribbon(
 
 	var left_edge: Array = []
 	var right_edge: Array = []
+	var lifts := PackedFloat32Array()
 	left_edge.resize(n_pts)
 	right_edge.resize(n_pts)
+	lifts.resize(n_pts)
 	for i: int in range(n_pts):
 		var pt := part_pts[i]
 		var off := miter_offsets[i]
@@ -476,8 +550,21 @@ func _emit_road_ribbon(
 		var lz := pt.z - off.z
 		var rx := pt.x + off.x
 		var rz := pt.z + off.z
-		left_edge[i] = Vector3(lx, _edge_height(lx, lz, pt.y) + ROAD_Y, lz)
-		right_edge[i] = Vector3(rx, _edge_height(rx, rz, pt.y) + ROAD_Y, rz)
+		if elevated:
+			# The deck is level across its width once it is clear of the ground;
+			# near it, the terrain's cross-slope is blended in so a ramp meets the
+			# verge without a step.
+			var ground := _ground_y(pt.x, pt.z)
+			var lift := maxf(pt.y - ground, 0.0)
+			lifts[i] = lift
+			var blend := clampf(1.0 - lift / DECK_FLAT_LIFT, 0.0, 1.0)
+			left_edge[i] = Vector3(
+				lx, pt.y + ROAD_Y + (_ground_y(lx, lz) - ground) * blend, lz)
+			right_edge[i] = Vector3(
+				rx, pt.y + ROAD_Y + (_ground_y(rx, rz) - ground) * blend, rz)
+		else:
+			left_edge[i] = Vector3(lx, _edge_height(lx, lz, pt.y) + ROAD_Y, lz)
+			right_edge[i] = Vector3(rx, _edge_height(rx, rz, pt.y) + ROAD_Y, rz)
 
 	# Emit the road surface, one segment quad at a time.
 	for i: int in range(n_pts - 1):
@@ -492,7 +579,10 @@ func _emit_road_ribbon(
 			Vector2(c0.x, c0.z), Vector2(c1.x, c1.z),
 			along_at[i], width)
 
-		if conform:
+		var seg_conform := conform
+		if elevated:
+			seg_conform = conform and lifts[i] < GROUNDED_LIFT and lifts[i + 1] < GROUNDED_LIFT
+		if seg_conform:
 			var quad := PackedVector2Array([
 				Vector2(l0.x, l0.z),
 				Vector2(r0.x, r0.z),
@@ -535,6 +625,8 @@ func _emit_road_ribbon(
 				sidewalk_st, right_edge[i], right_edge[i + 1],
 				miter_offsets[i] * widen, miter_offsets[i + 1] * widen,
 				is_first, is_last)
+
+	return {"left": left_edge, "right": right_edge, "lift": lifts}
 
 
 ## Along-distance (metres from way start) of the original point nearest `p`. Used
@@ -661,8 +753,16 @@ func build_waterway(way: OSMParser.OSMWay, osm_data: OSMParser.OSMData) -> MeshI
 	if points.size() < 2:
 		return null
 
-	# Subdivide long segments so the ribbon follows the terrain.
-	if terrain_grid_step > 0.0:
+	# A waterway carried over a gap (an aqueduct) rides at its plan's height;
+	# every other one follows the terrain.
+	var plan := _elevation_plan(way, osm_data)
+	var ground_fn := _ground_callable()
+	if plan != null:
+		points = plan.elevate(
+			RoadElevationScript.subdivide_xz(points, RoadElevationScript.STATION_STEP),
+			0.0, ground_fn)
+	elif terrain_grid_step > 0.0:
+		# Subdivide long segments so the ribbon follows the terrain.
 		points = PolygonUtils.subdivide_polyline_to_terrain(
 			points, height_provider, terrain_grid_step)
 
@@ -682,7 +782,7 @@ func build_waterway(way: OSMParser.OSMWay, osm_data: OSMParser.OSMData) -> MeshI
 	mat.albedo_color = WATERWAY_COLOR
 	st.set_material(mat)
 
-	var edges := _build_ribbon_edges(points, width / 2.0, WATERWAY_Y)
+	var edges := _build_ribbon_edges(points, width / 2.0, WATERWAY_Y, plan != null)
 	var left_edge: Array = edges["left"]
 	var right_edge: Array = edges["right"]
 
@@ -699,6 +799,9 @@ func build_waterway(way: OSMParser.OSMWay, osm_data: OSMParser.OSMData) -> MeshI
 		st.set_normal(Vector3.UP); st.add_vertex(v2)
 
 	mesh_instance.mesh = st.commit()
+	if plan != null:
+		_add_structure(mesh_instance, [_deck_of(points, edges)], plan, ground_fn,
+			BridgeStructureScript.STYLE_WATER)
 	return mesh_instance
 
 # ─── Railways ────────────────────────────────────────────────────────────────
@@ -731,8 +834,16 @@ func build_railway(way: OSMParser.OSMWay, osm_data: OSMParser.OSMData) -> MeshIn
 	if points.size() < 2:
 		return null
 
-	# Subdivide long segments so the ribbon follows the terrain.
-	if terrain_grid_step > 0.0:
+	# A railway on a bridge rides at its plan's height; every other one follows
+	# the terrain.
+	var plan := _elevation_plan(way, osm_data)
+	var ground_fn := _ground_callable()
+	if plan != null:
+		points = plan.elevate(
+			RoadElevationScript.subdivide_xz(points, RoadElevationScript.STATION_STEP),
+			0.0, ground_fn)
+	elif terrain_grid_step > 0.0:
+		# Subdivide long segments so the ribbon follows the terrain.
 		points = PolygonUtils.subdivide_polyline_to_terrain(
 			points, height_provider, terrain_grid_step)
 
@@ -749,7 +860,7 @@ func build_railway(way: OSMParser.OSMWay, osm_data: OSMParser.OSMData) -> MeshIn
 	bed_mat.albedo_color = RAILWAY_BED_COLOR
 	st.set_material(bed_mat)
 
-	var bed := _build_ribbon_edges(points, width / 2.0, RAILWAY_BED_Y)
+	var bed := _build_ribbon_edges(points, width / 2.0, RAILWAY_BED_Y, plan != null)
 	var bed_left: Array = bed["left"]
 	var bed_right: Array = bed["right"]
 	for i: int in range(points.size() - 1):
@@ -764,12 +875,15 @@ func build_railway(way: OSMParser.OSMWay, osm_data: OSMParser.OSMData) -> MeshIn
 	rail_mat.metallic = 0.6
 	rail_st.set_material(rail_mat)
 
-	_emit_offset_strip(rail_st, points, rail_offset, RAILWAY_RAIL_HALF, RAILWAY_RAIL_Y)
-	_emit_offset_strip(rail_st, points, -rail_offset, RAILWAY_RAIL_HALF, RAILWAY_RAIL_Y)
+	_emit_offset_strip(rail_st, points, rail_offset, RAILWAY_RAIL_HALF, RAILWAY_RAIL_Y, plan != null)
+	_emit_offset_strip(rail_st, points, -rail_offset, RAILWAY_RAIL_HALF, RAILWAY_RAIL_Y, plan != null)
 
 	var mesh := st.commit()
 	mesh = rail_st.commit(mesh)
 	mesh_instance.mesh = mesh
+	if plan != null:
+		_add_structure(mesh_instance, [_deck_of(points, bed)], plan, ground_fn,
+			BridgeStructureScript.STYLE_RAIL)
 	return mesh_instance
 
 # ─── Ribbon helpers ──────────────────────────────────────────────────────────
@@ -786,7 +900,9 @@ func _emit_ribbon_quad(st: SurfaceTool, l0: Vector3, r0: Vector3, r1: Vector3, l
 
 ## Emit a narrow ribbon strip parallel to the centerline, displaced laterally by
 ## `center_offset` (signed) and `half` wide, at height `y`. Used for rail strips.
-func _emit_offset_strip(st: SurfaceTool, points: PackedVector3Array, center_offset: float, half: float, y: float) -> void:
+func _emit_offset_strip(
+		st: SurfaceTool, points: PackedVector3Array, center_offset: float, half: float,
+		y: float, elevated: bool = false) -> void:
 	var n_pts := points.size()
 	var centerline: PackedVector3Array = PackedVector3Array()
 	centerline.resize(n_pts)
@@ -810,15 +926,19 @@ func _emit_offset_strip(st: SurfaceTool, points: PackedVector3Array, center_offs
 				lateral = lateral.normalized()
 		var pt := points[i]
 		centerline[i] = Vector3(pt.x + lateral.x * center_offset, pt.y, pt.z + lateral.z * center_offset)
-	var edges := _build_ribbon_edges(centerline, half, y)
+	var edges := _build_ribbon_edges(centerline, half, y, elevated)
 	var left_edge: Array = edges["left"]
 	var right_edge: Array = edges["right"]
 	for i: int in range(n_pts - 1):
 		_emit_ribbon_quad(st, left_edge[i], right_edge[i], right_edge[i + 1], left_edge[i + 1])
 
 ## Compute miter-joined left/right edge vertices for a polyline ribbon.
-## Returns { "left": Array[Vector3], "right": Array[Vector3] }.
-func _build_ribbon_edges(points: PackedVector3Array, half_w: float, y: float) -> Dictionary:
+## Returns { "left": Array[Vector3], "right": Array[Vector3] }. With `elevated`
+## the points carry the ribbon's own height and the edges are laid at it, not
+## draped on the terrain.
+func _build_ribbon_edges(
+		points: PackedVector3Array, half_w: float, y: float,
+		elevated: bool = false) -> Dictionary:
 	var miter_limit := 2.0
 	var n_pts := points.size()
 	var left_edge: Array = []
@@ -855,9 +975,23 @@ func _build_ribbon_edges(points: PackedVector3Array, half_w: float, y: float) ->
 		var lz := pt.z - offset.z
 		var rx := pt.x + offset.x
 		var rz := pt.z + offset.z
-		left_edge.append(Vector3(lx, _edge_height(lx, lz, pt.y) + y, lz))
-		right_edge.append(Vector3(rx, _edge_height(rx, rz, pt.y) + y, rz))
+		if elevated:
+			left_edge.append(Vector3(lx, pt.y + y, lz))
+			right_edge.append(Vector3(rx, pt.y + y, rz))
+		else:
+			left_edge.append(Vector3(lx, _edge_height(lx, lz, pt.y) + y, lz))
+			right_edge.append(Vector3(rx, _edge_height(rx, rz, pt.y) + y, rz))
 	return { "left": left_edge, "right": right_edge }
+
+
+## The deck description BridgeStructure builds from, for a ribbon laid at a
+## plan's height: its edges and how far each point is above the ground.
+func _deck_of(points: PackedVector3Array, edges: Dictionary) -> Dictionary:
+	var lifts := PackedFloat32Array()
+	lifts.resize(points.size())
+	for i: int in range(points.size()):
+		lifts[i] = maxf(points[i].y - _ground_y(points[i].x, points[i].z), 0.0)
+	return {"left": edges["left"], "right": edges["right"], "lift": lifts}
 
 ## `offset_start` and `offset_end` run from the kerb to the pavement's outer
 ## edge at each end of the segment.

@@ -156,21 +156,22 @@ func test_untagged_road_has_no_kerbs() -> void:
 
 # ─── Layers / bridges / tunnels ──────────────────────────────────────────────
 
-func test_ground_level_road_has_no_offset() -> void:
-	assert_float(RoadProfile.layer_offset(_way({"highway": "residential"}))) \
-		.is_equal_approx(0.0, 0.001)
+func test_ground_level_road_is_layer_zero() -> void:
+	assert_int(RoadProfile.layer_of(_way({"highway": "residential"}))).is_equal(0)
 
 
-func test_bridge_rides_above_ground() -> void:
+func test_layer_orders_roads_without_making_a_bridge() -> void:
+	# A layer only says which of two crossing roads is the lower; it is a bridge
+	# (and rides above the ground) only when the way is tagged as one.
 	var w := _way({"highway": "primary", "layer": "1"})
-	assert_float(RoadProfile.layer_offset(w)) \
-		.override_failure_message("layer=1 must lift the road above ground") \
-		.is_greater(0.0)
+	assert_int(RoadProfile.layer_of(w)).is_equal(1)
+	assert_bool(RoadProfile.is_bridge(w)).is_false()
 
 
-func test_tunnel_drops_below_ground() -> void:
+func test_negative_layer_is_a_tunnel() -> void:
 	var w := _way({"highway": "primary", "layer": "-1"})
-	assert_float(RoadProfile.layer_offset(w)).is_less(0.0)
+	assert_int(RoadProfile.layer_of(w)).is_less(0)
+	assert_bool(RoadProfile.is_tunnel(w)).is_true()
 
 
 func test_bridge_tag_implies_a_level_without_explicit_layer() -> void:
@@ -205,12 +206,3 @@ func test_layer_is_clamped_to_sane_range() -> void:
 func test_garbage_layer_value_is_ignored() -> void:
 	var w := _way({"highway": "primary", "layer": "up"})
 	assert_int(RoadProfile.layer_of(w)).is_equal(0)
-
-
-func test_layers_are_separated_enough_to_clear_a_car() -> void:
-	var ground := _way({"highway": "primary"})
-	var bridge := _way({"highway": "primary", "layer": "1"})
-	var gap := RoadProfile.layer_offset(bridge) - RoadProfile.layer_offset(ground)
-	assert_float(gap) \
-		.override_failure_message("a bridge must clear a car's height") \
-		.is_greater(2.0)

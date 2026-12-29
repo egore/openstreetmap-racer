@@ -226,7 +226,7 @@ func collect_osm_near(center: Vector3, radius: float, yield_every: int = 0) -> O
 
 
 ## Collect the road ways of a tile AND its eight neighbours, plus every node
-## they reference, as { "ways": Array, "nodes": Dictionary }.
+## they reference, as { "ways": Array, "crossers": Array, "nodes": Dictionary }.
 ##
 ## This is the junction "halo". A junction sitting near a tile border has arms
 ## belonging to ways that neighbouring tiles own; solving it from one tile's ways
@@ -236,8 +236,10 @@ func collect_osm_near(center: Vector3, radius: float, yield_every: int = 0) -> O
 ## independent solutions agree (RoadJunctionSolver is deterministic for exactly
 ## this reason).
 ##
-## Only ROAD ways are collected — junction solving ignores everything else, and
-## carrying buildings/landuse through here would waste a lot of memory per tile.
+## Only ROAD ways are collected in "ways" — junction solving ignores everything
+## else, and carrying buildings/landuse through here would waste a lot of memory
+## per tile. "crossers" adds the railways and open waterways, which take no part in
+## junctions but which a bridge has to clear (see RoadElevation).
 ##
 ## THREAD-SAFE: goes through the mutex-guarded parse_tile cache, so this runs on
 ## the streaming worker thread alongside the tile's own parse. Neighbours are
@@ -245,9 +247,10 @@ func collect_osm_near(center: Vector3, radius: float, yield_every: int = 0) -> O
 ## itself), so in the common case this costs lookups rather than file parses.
 func collect_road_halo(tile_key: Vector2i) -> Dictionary:
 	var ways: Array = []
+	var crossers: Array = []
 	var nodes: Dictionary = {}
 	if not is_ready():
-		return {"ways": ways, "nodes": nodes}
+		return {"ways": ways, "crossers": crossers, "nodes": nodes}
 
 	var seen_ways: Dictionary = {}
 	for dx: int in range(-1, 2):
@@ -262,14 +265,28 @@ func collect_road_halo(tile_key: Vector2i) -> Dictionary:
 			for way: OSMParser.OSMWay in bucket["ways"]:
 				if seen_ways.has(way.id):
 					continue
-				if not way.tags.has("highway"):
+				var is_road := way.tags.has("highway")
+				if not is_road and not _is_crosser(way):
 					continue
 				seen_ways[way.id] = true
-				ways.append(way)
+				if is_road:
+					ways.append(way)
+				else:
+					crossers.append(way)
 				for nid: int in way.node_ids:
 					if not nodes.has(nid) and src.nodes.has(nid):
 						nodes[nid] = src.nodes[nid]
-	return {"ways": ways, "nodes": nodes}
+	return {"ways": ways, "crossers": crossers, "nodes": nodes}
+
+
+## A railway or an open waterway: something a bridge may have to clear. Buried
+## ones (tunnels, culverts) cross under the bridge's feet, not beneath its deck.
+static func _is_crosser(way: OSMParser.OSMWay) -> bool:
+	if way.tags.has("railway"):
+		return true
+	if way.tags.has("waterway"):
+		return not (way.tags.has("culvert") or String(way.tags.get("tunnel", "")) != "")
+	return false
 
 
 ## Resolve a way's node ids to their local positions using the given (possibly

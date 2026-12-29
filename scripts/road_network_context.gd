@@ -4,6 +4,7 @@ extends RefCounted
 const RoadProfileScript := preload("res://scripts/road_profile.gd")
 const RoadNetworkContextScript := preload("res://scripts/road_network_context.gd")
 const RoadJunctionSolverScript := preload("res://scripts/road_junction_solver.gd")
+const RoadElevationScript := preload("res://scripts/road_elevation.gd")
 
 ## The solved intersection layout for one tile, plus the neighbour "halo" it
 ## needs to get tile borders right.
@@ -48,6 +49,11 @@ var owned_caps: Dictionary = {}
 ## ribbon builder must keep exactly the ones the solver kept.
 var junction_nodes: Dictionary = {}
 
+## The elevated roads among the halo's ways: bridges, and the roads that ramp up
+## to them (see RoadElevation). Planned from the same halo as the junctions, so a
+## bridge crossing a tile border is built to the same height on both sides.
+var elevations: RoadElevationScript = RoadElevationScript.new()
+
 
 ## True when a node is a solved junction in this context.
 func has_junction(node_id: int) -> bool:
@@ -57,6 +63,11 @@ func has_junction(node_id: int) -> bool:
 ## The solved junction at a node, or null.
 func junction_at(node_id: int) -> RoadJunctionSolverScript.Junction:
 	return junctions.get(node_id, null)
+
+
+## The plan for one way's vertical shape, or null when it runs on the ground.
+func elevation_of(way_id: int) -> RoadElevationScript.Plan:
+	return elevations.plan_for(way_id)
 
 
 ## How far a way's ribbon must be pulled back at one of its ends.
@@ -91,9 +102,14 @@ func owned_junctions() -> Array[RoadJunctionSolverScript.Junction]:
 ## `tile_rect`  – [min_x, max_x, min_z, max_z] of this tile, deciding which caps
 ##                this tile owns. Pass an empty array to own every junction
 ##                (the flat/whole-map path, where there is only one "tile").
+## `ground_fn`  – `func(x, z) -> float`, the terrain surface, so bridges can be
+##                anchored on it. Leave invalid for a flat world.
+## `crossers`   – the halo's railways and waterways, which bridges have to clear
+##                but which take no part in junctions.
 static func build(
 		own_ways: Array, halo_ways: Array, nodes: Dictionary,
-		tile_rect: Array) -> RoadNetworkContextScript:
+		tile_rect: Array, ground_fn: Callable = Callable(),
+		crossers: Array = []) -> RoadNetworkContextScript:
 	var ctx := RoadNetworkContextScript.new()
 
 	# Only real streets form intersections. A footpath crossing a road is a
@@ -108,6 +124,8 @@ static func build(
 		halo_ways, nodes, is_road_fn)
 	ctx.junctions = RoadJunctionSolverScript.solve_all(
 		halo_ways, nodes, is_road_fn, width_fn, ctx.junction_nodes)
+	ctx.elevations = RoadElevationScript.plan(
+		halo_ways + crossers, nodes, ground_fn, ctx.junction_nodes)
 	if ctx.junctions.is_empty():
 		return ctx
 

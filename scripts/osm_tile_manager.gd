@@ -235,10 +235,15 @@ func _plan_tile_vegetation(tkey: Vector2i, bucket: Dictionary) -> void:
 func _solve_tile_junctions(
 		tkey: Vector2i, bucket: Dictionary) -> RoadNetworkContextScript:
 	var own_ways: Array = []
+	var has_bridge := false
 	for way: OSMParser.OSMWay in bucket["ways"]:
 		if way.tags.has("highway"):
 			own_ways.append(way)
-	if own_ways.is_empty():
+		elif way.tags.has("bridge") and (way.tags.has("railway") or way.tags.has("waterway")):
+			# A railway or aqueduct on a bridge needs its plan, though it has no
+			# junctions of its own.
+			has_bridge = true
+	if own_ways.is_empty() and not has_bridge:
 		return null
 
 	var halo := _tile_source.collect_road_halo(tkey)
@@ -251,7 +256,16 @@ func _solve_tile_junctions(
 		nodes = (bucket["osm_data"] as OSMParser.OSMData).nodes
 
 	return RoadNetworkContextScript.build(
-		own_ways, halo_ways, nodes, _tile_clip_rect(tkey))
+		own_ways, halo_ways, nodes, _tile_clip_rect(tkey), _ground_callable(),
+		halo.get("crossers", []))
+
+
+## `func(x, z) -> float` for the terrain surface the tile is built on, or an
+## invalid Callable in a flat world.
+func _ground_callable() -> Callable:
+	if not _has_terrain():
+		return Callable()
+	return Callable(_height_provider, "sample_mesh_height")
 
 
 ## Pick a tile source and get it ready. A baked streaming cache
@@ -452,6 +466,29 @@ func _instance_tile(tkey: Vector2i, bucket: Dictionary, defer: bool = false) -> 
 
 	tile_loaded.emit(tkey)
 
+## The tile's standalone nodes, with those that sit on a raised road (a street
+## lamp on a bridge, say) lifted onto its deck. A node is copied rather than moved,
+## because the same node objects are shared with the traffic graph and the halos
+## of neighbouring tiles.
+func _nodes_on_decks(nodes: Array, network: RoadNetworkContextScript) -> Array:
+	if network == null or network.elevations.is_empty() or network.elevations.node_heights.is_empty():
+		return nodes
+	var heights: Dictionary = network.elevations.node_heights
+	var out: Array = []
+	for node: OSMParser.OSMNode in nodes:
+		if not heights.has(node.id) or float(heights[node.id]) <= node.local_pos.y:
+			out.append(node)
+			continue
+		var lifted := OSMParser.OSMNode.new()
+		lifted.id = node.id
+		lifted.lat = node.lat
+		lifted.lon = node.lon
+		lifted.tags = node.tags
+		lifted.local_pos = Vector3(node.local_pos.x, float(heights[node.id]), node.local_pos.z)
+		out.append(lifted)
+	return out
+
+
 ## Assemble the ordered list of deferred feature-build items for a tile: ways
 ## (via the handler registry), building:part footprints, the standalone-asset
 ## batch, then relations — the same order the monolithic builder used.
@@ -502,7 +539,7 @@ func _plan_tile_features(
 	a.tile_key = tkey
 	a.tile_root = tile_root
 	a.osm_data = osm_data
-	a.nodes = bucket["nodes"]
+	a.nodes = _nodes_on_decks(bucket["nodes"], bucket.get("road_network", null))
 	items.append(a)
 
 	var plants: Array = bucket.get("vegetation", [])

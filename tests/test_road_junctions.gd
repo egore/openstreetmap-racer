@@ -348,19 +348,33 @@ func test_cap_ownership_is_exclusive() -> void:
 
 func test_bridge_and_road_are_separated_vertically() -> void:
 	# With real intersections there is no coplanar overlap to resolve by paint
-	# order, so crossing roads at different layers are separated in SPACE.
+	# order, so a bridge is separated from the road it crosses in SPACE: its deck
+	# is high enough over the crossing to pass a car beneath it.
 	var data := OSMParser.OSMData.new()
-	data.nodes = {1: _node(1, -60.0, 0.0), 2: _node(2, 60.0, 0.0)}
-	data.ways = {1: _way(1, [1, 2], {"highway": "primary", "bridge": "yes", "layer": "1"})}
-	var mi := OSMWayBuilder.new().build_road(data.ways[1], data)
+	data.nodes = {
+		1: _node(1, -120.0, 0.0), 2: _node(2, 120.0, 0.0),
+		3: _node(3, 0.0, -60.0), 4: _node(4, 0.0, 60.0)}
+	data.ways = {
+		1: _way(1, [1, 2], {"highway": "primary", "bridge": "yes", "layer": "1"}),
+		2: _way(2, [3, 4], {"highway": "primary"})}
+	var ways: Array = data.ways.values()
+	var builder := OSMWayBuilder.new()
+	builder.network = RoadNetworkContext.build(ways, ways, data.nodes, [])
+	var mi := builder.build_road(data.ways[1], data)
 	assert_object(mi).is_not_null()
 	if mi == null:
 		return
-	var y := mi.position.y
+	var mdt := MeshDataTool.new()
+	assert_int(mdt.create_from_surface(mi.mesh, 0)).is_equal(OK)
+	var over_the_road := 0.0
+	for vi: int in range(mdt.get_vertex_count()):
+		var v := mdt.get_vertex(vi)
+		if absf(v.x) < 3.0:
+			over_the_road = maxf(over_the_road, v.y)
 	mi.free()
-	assert_float(y) \
-		.override_failure_message("a bridge must be lifted clear of the road below") \
-		.is_greater(2.0)
+	assert_float(over_the_road) \
+		.override_failure_message("a bridge must clear the road below it") \
+		.is_greater_equal(4.9)
 
 
 func test_junction_material_outranks_the_roads_it_joins() -> void:

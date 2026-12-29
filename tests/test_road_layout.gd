@@ -289,14 +289,67 @@ func test_tunnel_road_is_not_drawn_on_the_surface() -> void:
 		.is_null()
 
 
-func test_bridge_road_is_lifted_above_ground() -> void:
-	var fx := _single_road({"highway": "primary", "bridge": "yes"})
+func _y_range_of_surface(mesh: Mesh, min_z: float, max_z: float) -> Vector2:
+	var mdt := MeshDataTool.new()
+	assert_int(mdt.create_from_surface(mesh, 0)).is_equal(OK)
+	var lo := INF
+	var hi := -INF
+	for vi: int in range(mdt.get_vertex_count()):
+		var v := mdt.get_vertex(vi)
+		if v.z < min_z or v.z > max_z:
+			continue
+		lo = minf(lo, v.y)
+		hi = maxf(hi, v.y)
+	return Vector2(lo, hi)
+
+
+func _bridge_fixture() -> Dictionary:
+	var data := OSMParser.OSMData.new()
+	data.nodes = {1: _node(1, 0.0, 0.0), 2: _node(2, 0.0, 200.0)}
+	var way := _way(1, [1, 2], {"highway": "primary", "bridge": "yes"})
+	data.ways = {1: way}
+	return {"data": data, "way": way}
+
+
+func test_bridge_road_rises_above_ground_without_being_lifted_as_a_whole() -> void:
+	# The deck's height is in its vertices, not in a node offset, and it is anchored
+	# on the ground at both ends so there is no step up to the bridge.
+	var fx := _bridge_fixture()
 	var mi := OSMWayBuilder.new().build_road(fx["way"], fx["data"])
 	assert_object(mi).is_not_null()
 	if mi == null:
 		return
-	var y := mi.position.y
+	var pos_y := mi.position.y
+	var ends := _y_range_of_surface(mi.mesh, -1.0, 1.0)
+	var middle := _y_range_of_surface(mi.mesh, 90.0, 110.0)
 	mi.free()
-	assert_float(y) \
-		.override_failure_message("a bridge must ride above ground level") \
-		.is_greater(2.0)
+	assert_float(pos_y).is_equal_approx(0.0, 0.0001)
+	assert_float(ends.y) \
+		.override_failure_message("a bridge must meet the ground at its end") \
+		.is_less(0.1)
+	assert_float(middle.x) \
+		.override_failure_message("a bridge must ride above the ground in the middle") \
+		.is_greater(0.5)
+
+
+func test_a_bridge_gets_a_structure_with_colliders() -> void:
+	var fx := _bridge_fixture()
+	var mi := OSMWayBuilder.new().build_road(fx["way"], fx["data"])
+	assert_object(mi).is_not_null()
+	if mi == null:
+		return
+	var structure := mi.get_node_or_null("Structure")
+	var body := structure.get_node_or_null("Collision") if structure != null else null
+	var has_structure := structure != null
+	var shapes := body.get_child_count() if body != null else 0
+	mi.free()
+	assert_bool(has_structure).override_failure_message("a bridge needs a structure").is_true()
+	assert_int(shapes).override_failure_message("a bridge deck must be solid").is_greater(0)
+
+
+func test_a_road_on_the_ground_has_no_structure() -> void:
+	var fx := _single_road({"highway": "primary"})
+	var mi := OSMWayBuilder.new().build_road(fx["way"], fx["data"])
+	var has := mi.get_node_or_null("Structure") != null
+	mi.free()
+	assert_bool(has).is_false()

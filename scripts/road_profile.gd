@@ -81,11 +81,6 @@ const SIDEWALK_WIDTH := 1.8
 const SIDEWALK_HEIGHT := 0.12
 const SIDEWALK_COLOR := Color(0.68, 0.68, 0.66)
 
-## Vertical separation between consecutive OSM `layer` levels, in metres. A
-## bridge (layer=1) rides this far above the road it crosses so the two no longer
-## fight for the same depth. Chosen to clear a car without looking like a ramp.
-const LAYER_HEIGHT := 5.0
-
 ## Highway classes that are not carriageways: no lane-based width scaling, no
 ## kerbs, and rendered as matte rather than asphalt.
 const SOFT_TYPES := {
@@ -186,20 +181,14 @@ static func width_for(way: OSMParser.OSMWay) -> float:
 	return lane_spec.lane_count * per_lane
 
 
-## Vertical offset in metres implied by a way's OSM `layer` tag.
+## The integer OSM layer level of a way (0 for ground level).
 ##
-## Roads with real intersections no longer need the painter's-algorithm trick of
-## never writing depth, so overlapping geometry has to be separated in SPACE
-## instead. A bridge (layer=1) rides LAYER_HEIGHT above the road it crosses; a
-## tunnel (layer=-1) drops below it. Untagged roads stay at 0.
+## A level only ORDERS ways: it says which of two crossing roads is the lower one.
+## How high a bridge actually rides is decided by RoadElevation, from what it has
+## to clear, because a bridge over a ditch is not five metres up.
 ##
 ## `bridge`/`tunnel` tags without an explicit layer still imply a level, which is
 ## common in OSM (a bridge=yes with no layer=* is understood as layer=1).
-static func layer_offset(way: OSMParser.OSMWay) -> float:
-	return float(layer_of(way)) * LAYER_HEIGHT
-
-
-## The integer OSM layer level of a way (0 for ground level).
 static func layer_of(way: OSMParser.OSMWay) -> int:
 	var tags := way.tags
 	if tags.has("layer"):
@@ -218,8 +207,8 @@ static func layer_of(way: OSMParser.OSMWay) -> int:
 	return 0
 
 
-## True when a way is carried on a bridge (so it needs a visible deck/underside
-## rather than being draped onto the terrain).
+## True when a way is carried on a bridge (so it is planned by RoadElevation and
+## built with a deck rather than draped onto the terrain).
 static func is_bridge(way: OSMParser.OSMWay) -> bool:
 	var bridge := String(way.tags.get("bridge", ""))
 	return bridge != "" and bridge != "no"
