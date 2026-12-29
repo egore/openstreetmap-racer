@@ -269,3 +269,13 @@ func test_material_disables_transverse_when_no_width() -> void:
 	var mat := RoadMaterialFactory.create_road_material(
 		"residential", Color(0.2, 0.2, 0.2), lane, 0.0, 100.0, spec) as ShaderMaterial
 	assert_int(mat.get_shader_parameter("transverse_count")).is_equal(0)
+
+
+func test_marking_distance_follows_the_alongs_it_is_given() -> void:
+	# OSMWayBuilder draws a rounded centreline, which is shorter than the node
+	# polyline round every bend; markings must be placed on the line it draws.
+	var along := PackedFloat32Array([0.0, 24.0, 48.5, 73.0, 97.0])
+	var spec := RoadMarkingSpec.from_way(
+		_ids(), _road_nodes({3: {"highway": "crossing"}}), null, along)
+	assert_int(spec.markings.size()).is_equal(1)
+	assert_float(spec.markings[0].along).is_equal_approx(48.5, 0.001)

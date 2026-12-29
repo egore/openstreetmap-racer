@@ -234,3 +234,24 @@ func test_nearest_point_skips_roads_narrower_than_asked() -> void:
 
 func test_nearest_point_on_empty_network_is_empty() -> void:
 	assert_bool(TrafficRoadNetwork.new().nearest_point(Vector3.ZERO).is_empty()).is_true()
+
+
+func test_cars_drive_the_rounded_centreline() -> void:
+	# The visible road rounds its corners (RoadCentreline); a car following the
+	# raw node polyline would cut across the verge on the outside of the bend.
+	var data := _data_with_road("residential", 40.0)
+	var corner := OSMParser.OSMNode.new()
+	corner.id = 3
+	corner.local_pos = Vector3(40, 0, 40)
+	data.nodes[3] = corner
+	data.ways[100].node_ids = [1, 2, 3] as Array[int]
+	var road := _first_road(data)
+	assert_object(road).is_not_null()
+	if road == null:
+		return
+	assert_int(road.points.size()).is_greater(3)
+	for p: Vector3 in road.points:
+		assert_bool(p.x <= 40.0001 and p.z >= -0.0001) \
+			.override_failure_message("(%.2f, %.2f) left the corner" % [p.x, p.z]) \
+			.is_true()
+	assert_float(road.length).is_less(80.0)

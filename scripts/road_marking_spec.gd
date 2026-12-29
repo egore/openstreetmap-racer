@@ -136,11 +136,14 @@ func facings() -> PackedFloat32Array:
 ## Pure and side-effect free so it can be unit-tested without a scene.
 static func from_way(
 		node_ids: Array[int], osm_nodes: Dictionary,
-		region: RoadRegion = null) -> RoadMarkingSpec:
+		region: RoadRegion = null,
+		node_along: PackedFloat32Array = PackedFloat32Array()) -> RoadMarkingSpec:
 	var spec := RoadMarkingSpec.new()
 
 	# Cumulative along-road distance at each present node, mirroring
-	# OSMWayBuilder._cumulative_along so the shader's UV.x lines up.
+	# OSMWayBuilder._cumulative_along so the shader's UV.x lines up. The builder
+	# passes `node_along` measured on the rounded centreline it draws (see
+	# RoadCentreline); without it, the straight node-to-node distance is used.
 	var pts: Array = []          # Vector2 XZ of each present node
 	var along_at: Array = []     # metres from start at each present node
 	var acc := 0.0
@@ -150,7 +153,9 @@ static func from_way(
 			continue
 		var p: Vector3 = osm_nodes[nid].local_pos
 		var here := Vector2(p.x, p.z)
-		if not pts.is_empty():
+		if i < node_along.size():
+			acc = node_along[i]
+		elif not pts.is_empty():
 			acc += here.distance_to(pts[pts.size() - 1])
 		pts.append(here)
 		along_at.append(acc)

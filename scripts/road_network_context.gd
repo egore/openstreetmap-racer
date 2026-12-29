@@ -43,6 +43,11 @@ var junctions: Dictionary = {}
 ## bounds contain the junction node draws it.
 var owned_caps: Dictionary = {}
 
+## Every node where three or more road arms meet (node id -> true), whether or
+## not it solved to a usable junction. RoadCentreline keeps these sharp, and the
+## ribbon builder must keep exactly the ones the solver kept.
+var junction_nodes: Dictionary = {}
+
 
 ## True when a node is a solved junction in this context.
 func has_junction(node_id: int) -> bool:
@@ -99,8 +104,10 @@ static func build(
 	var width_fn := func(w: OSMParser.OSMWay) -> float:
 		return RoadProfileScript.width_for(w)
 
+	ctx.junction_nodes = RoadJunctionSolverScript.find_junction_nodes(
+		halo_ways, nodes, is_road_fn)
 	ctx.junctions = RoadJunctionSolverScript.solve_all(
-		halo_ways, nodes, is_road_fn, width_fn)
+		halo_ways, nodes, is_road_fn, width_fn, ctx.junction_nodes)
 	if ctx.junctions.is_empty():
 		return ctx
 

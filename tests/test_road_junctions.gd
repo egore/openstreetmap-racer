@@ -28,6 +28,7 @@ const RoadJunctionSolver := preload("res://scripts/road_junction_solver.gd")
 const RoadMaterialFactory := preload("res://scripts/road_material_factory.gd")
 const RoadProfile := preload("res://scripts/road_profile.gd")
 const RoadRegion := preload("res://scripts/road_region.gd")
+const RoadCentreline := preload("res://scripts/road_centreline.gd")
 
 
 func _node(id: int, x: float, z: float) -> OSMParser.OSMNode:
@@ -493,6 +494,63 @@ func test_kerb_corners_sit_on_the_edge_of_the_cap() -> void:
 			.override_failure_message(
 				"pavement reaches %.2f m into the intersection" % gap) \
 			.is_less(0.02)
+
+
+func test_ribbon_rounds_a_corner_mapped_with_one_node() -> void:
+	# The ribbon used to mitre its edges at every node, so a corner mapped with
+	# a single node turned on the spot with a sharp outer point. It is now drawn
+	# along RoadCentreline, which rounds the bend; nothing may be left at the
+	# old mitre point.
+	var data := OSMParser.OSMData.new()
+	data.nodes = {
+		1: _node(1, 0.0, 0.0), 2: _node(2, 40.0, 0.0), 3: _node(3, 40.0, 40.0),
+	}
+	data.ways = {1: _way(1, [1, 2, 3], {"highway": "residential"})}
+	var mi := OSMWayBuilder.new().build_road(data.ways[1], data)
+	assert_object(mi).is_not_null()
+	if mi == null:
+		return
+	var half := RoadProfile.width_for(data.ways[1]) * 0.5
+	var mitre := Vector2(40.0 + half, -half)
+	var nearest := INF
+	var mdt := MeshDataTool.new()
+	mdt.create_from_surface(mi.mesh, 0)
+	mi.free()
+	for vi: int in range(mdt.get_vertex_count()):
+		var v := mdt.get_vertex(vi)
+		nearest = minf(nearest, Vector2(v.x, v.z).distance_to(mitre))
+	assert_float(nearest) \
+		.override_failure_message(
+			"the road still reaches %.2f m from its sharp outer corner" % nearest) \
+		.is_greater(0.5)
+
+
+func test_pavement_segments_share_their_outer_corners_round_a_bend() -> void:
+	# REGRESSION: both ends of a pavement segment were pushed out along the
+	# direction at its START, so on a rounded bend each segment's outer edge
+	# missed the next one's, showing as a comb of ticks along the kerb. Shared
+	# corners mean the top of the pavement has exactly two distinct vertices per
+	# point of the centreline: one on the kerb, one on the outer edge.
+	var data := OSMParser.OSMData.new()
+	data.nodes = {
+		1: _node(1, 0.0, 0.0), 2: _node(2, 40.0, 0.0), 3: _node(3, 40.0, 40.0),
+	}
+	data.ways = {1: _way(1, [1, 2, 3], {
+		"highway": "residential", "sidewalk": "right"})}
+	var mi := OSMWayBuilder.new().build_road(data.ways[1], data)
+	assert_object(mi).is_not_null()
+	if mi == null:
+		return
+	var mdt := MeshDataTool.new()
+	mdt.create_from_surface(mi.mesh, 1)
+	mi.free()
+	var top := {}
+	for vi: int in range(mdt.get_vertex_count()):
+		var v := mdt.get_vertex(vi)
+		if absf(v.y - RoadProfile.SIDEWALK_HEIGHT) < 0.001:
+			top[Vector3i(roundi(v.x * 1000.0), 0, roundi(v.z * 1000.0))] = true
+	var points := RoadCentreline.of_way(data.ways[1], data.nodes, {}).points
+	assert_int(top.size()).is_equal(points.size() * 2)
 
 
 func test_no_kerb_corners_when_roads_have_no_sidewalks() -> void:

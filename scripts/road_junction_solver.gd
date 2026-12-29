@@ -1,6 +1,8 @@
 class_name RoadJunctionSolver
 extends RefCounted
 
+const RoadCentrelineScript := preload("res://scripts/road_centreline.gd")
+
 ## Solves real road intersections from OSM data: which nodes are junctions, which
 ## road arms meet there, how far back each arm must be trimmed, and the polygon
 ## that fills the resulting hole.
@@ -354,19 +356,28 @@ static func find_junction_nodes(
 ## solver stays independent of OSMWayBuilder's width rules (and tests can inject
 ## simple widths). Returns node_id -> Junction, only for nodes that produced a
 ## valid (non-degenerate) intersection.
+##
+## `known_junction_nodes` may pass in find_junction_nodes' answer when the caller
+## needs it too (it is also the set of nodes RoadCentreline keeps sharp).
 static func solve_all(
 		ways: Array, nodes: Dictionary,
-		is_road_fn: Callable, width_fn: Callable) -> Dictionary:
-	var junction_nodes := find_junction_nodes(ways, nodes, is_road_fn)
+		is_road_fn: Callable, width_fn: Callable,
+		known_junction_nodes: Variant = null) -> Dictionary:
+	var junction_nodes: Dictionary = known_junction_nodes \
+		if known_junction_nodes is Dictionary \
+		else find_junction_nodes(ways, nodes, is_road_fn)
 	if junction_nodes.is_empty():
 		return {}
 
 	# Collect the arms that meet at each junction node.
 	var arms_by_node: Dictionary = {}   # node_id -> Array[Arm]
+	var lines: Dictionary = {}          # way id -> RoadCentreline
 	for way: OSMParser.OSMWay in ways:
 		if not is_road_fn.call(way):
 			continue
-		for arm: Arm in _arms_of_way(way, nodes, junction_nodes, width_fn):
+		var line := RoadCentrelineScript.of_way(way, nodes, junction_nodes)
+		lines[way.id] = line
+		for arm: Arm in _arms_of_way(way, line, nodes, junction_nodes, width_fn):
 			if not arms_by_node.has(arm.node_id):
 				arms_by_node[arm.node_id] = ([] as Array[Arm])
 			(arms_by_node[arm.node_id] as Array[Arm]).append(arm)
@@ -378,8 +389,8 @@ static func solve_all(
 			out[nid] = junction
 
 	for way: OSMParser.OSMWay in ways:
-		if is_road_fn.call(way):
-			_fit_links(way, nodes, out)
+		if lines.has(way.id):
+			_fit_links(way, lines[way.id], out)
 	for nid: int in out:
 		_shape(out[nid])
 	return out
@@ -403,22 +414,19 @@ static func solve_all(
 ## Every stretch is fitted independently from the way's own geometry, so the
 ## answer does not depend on the order ways are visited in.
 static func _fit_links(
-		way: OSMParser.OSMWay, nodes: Dictionary, junctions: Dictionary) -> void:
+		way: OSMParser.OSMWay, line: RoadCentrelineScript,
+		junctions: Dictionary) -> void:
 	var along := 0.0
-	var prev := Vector3.ZERO
 	var have_prev := false
 	var from_arm: Arm = null
 	var from_at := 0.0
-	for nid: int in way.node_ids:
-		if not nodes.has(nid):
+	for k: int in range(way.node_ids.size()):
+		if line.node_point[k] < 0:
 			continue
-		var pos: Vector3 = nodes[nid].local_pos
-		if have_prev:
-			along += Vector2(pos.x - prev.x, pos.z - prev.z).length()
-		prev = pos
+		along = line.along_at_node(k)
 		var first := not have_prev
 		have_prev = true
-		var junction: Junction = junctions.get(nid, null)
+		var junction: Junction = junctions.get(way.node_ids[k], null)
 		if junction == null:
 			continue
 		var to_arm := junction.arm_for(way.id, false)
@@ -455,7 +463,7 @@ static func _fit_link(a: Arm, b: Arm, length: float) -> void:
 ##   - at an INTERIOR junction node → TWO arms (the way passes through, leaving
 ##     in both directions), because the ribbon is cut in half there.
 static func _arms_of_way(
-		way: OSMParser.OSMWay, nodes: Dictionary,
+		way: OSMParser.OSMWay, line: RoadCentrelineScript, nodes: Dictionary,
 		junction_nodes: Dictionary, width_fn: Callable) -> Array[Arm]:
 	var out: Array[Arm] = []
 	var n := way.node_ids.size()
@@ -472,88 +480,63 @@ static func _arms_of_way(
 		var nid: int = way.node_ids[i]
 		if not junction_nodes.has(nid) or not nodes.has(nid):
 			continue
-		var here: Vector3 = nodes[nid].local_pos
+		var at := line.node_point[i]
 
 		# Leaving forward (toward the next node) — exists unless this is the
 		# way's last node. The ribbon on that side starts AT this junction.
 		if i < n - 1:
-			var fwd := _dir_between(here, nodes, way.node_ids, i, 1)
-			if fwd != Vector3.ZERO:
+			var fwd := _centreline_from(line.points, at, 1)
+			if fwd.size() >= 2:
 				var arm := _make_arm(
-					way.id, nid, fwd, half_w, highway_type, true)
-				arm.polyline = _centreline_from(way, nodes, i, 1)
+					way.id, nid, _first_dir(fwd), half_w, highway_type, true)
+				arm.polyline = fwd
 				out.append(arm)
 
 		# Leaving backward (toward the previous node) — exists unless this is
 		# the way's first node. The ribbon on that side ENDS at this junction.
 		if i > 0:
-			var bwd := _dir_between(here, nodes, way.node_ids, i, -1)
-			if bwd != Vector3.ZERO:
+			var bwd := _centreline_from(line.points, at, -1)
+			if bwd.size() >= 2:
 				var arm := _make_arm(
-					way.id, nid, bwd, half_w, highway_type, false)
-				arm.polyline = _centreline_from(way, nodes, i, -1)
+					way.id, nid, _first_dir(bwd), half_w, highway_type, false)
+				arm.polyline = bwd
 				out.append(arm)
 	return out
 
 
-## The way's centreline starting at node index `i` and walking `step` (+1 = along
-## the way, -1 = against it), as world positions with the junction node first.
+## The way's centreline (see RoadCentreline) starting at point `at` and walking
+## `step` (+1 = along the way, -1 = against it), with the junction node first.
+## Coincident points are skipped so no segment has zero length.
 ##
-## Missing and coincident nodes are skipped, so a partially-loaded tile still
-## yields a usable centreline rather than a zero-length segment.
-##
-## The walk stops once it has banked MAX_TRIM metres: no arm can ever be trimmed
-## further than that, so trailing points cannot change any answer, and a long
-## rural way would otherwise copy its whole length into every arm.
-##
-## Note this does NOT stop at an intervening junction. It does not need to: the
-## trim computed here is always the one this junction asked for, and where two
-## junctions sit closer together than their trims, OSMWayBuilder._append_span
-## already scales both down to fit the span between them.
+## The walk stops once it has banked enough road for the longest trim an arm can
+## end up with: MAX_TRIM, plus what _fit_link may stretch it by to meet the next
+## cap. Trailing points cannot change any answer, and a long rural way would
+## otherwise copy its whole length into every arm.
 static func _centreline_from(
-		way: OSMParser.OSMWay, nodes: Dictionary, i: int,
-		step: int) -> PackedVector3Array:
+		line: PackedVector3Array, at: int, step: int) -> PackedVector3Array:
 	var out := PackedVector3Array()
-	if not nodes.has(way.node_ids[i]):
+	if at < 0 or at >= line.size():
 		return out
-	out.append(nodes[way.node_ids[i]].local_pos)
+	out.append(line[at])
 
 	var banked := 0.0
-	var j := i + step
-	while j >= 0 and j < way.node_ids.size():
-		var nid: int = way.node_ids[j]
-		if nodes.has(nid):
-			var p: Vector3 = nodes[nid].local_pos
-			var prev := out[out.size() - 1]
-			var dx := p.x - prev.x
-			var dz := p.z - prev.z
-			var seg := sqrt(dx * dx + dz * dz)
-			if seg > 0.0001:
-				out.append(p)
-				banked += seg
-				if banked >= MAX_TRIM:
-					break
+	var j := at + step
+	while j >= 0 and j < line.size():
+		var p: Vector3 = line[j]
+		var prev := out[out.size() - 1]
+		var seg := Vector2(p.x - prev.x, p.z - prev.z).length()
+		if seg > 0.0001:
+			out.append(p)
+			banked += seg
+			if banked >= MAX_TRIM + MIN_SPAN_LENGTH:
+				break
 		j += step
 	return out
 
 
-## Unit XZ direction from the node at index `i` toward its neighbour `step` away
-## (+1 = next, -1 = previous), skipping over coincident/missing nodes so a
-## duplicated node in the way doesn't yield a zero direction. Vector3.ZERO when
-## no usable neighbour exists.
-static func _dir_between(
-		here: Vector3, nodes: Dictionary, node_ids: Array[int],
-		i: int, step: int) -> Vector3:
-	var j := i + step
-	while j >= 0 and j < node_ids.size():
-		var nid: int = node_ids[j]
-		if nodes.has(nid):
-			var there: Vector3 = nodes[nid].local_pos
-			var d := Vector3(there.x - here.x, 0.0, there.z - here.z)
-			if d.length_squared() > 0.000001:
-				return d.normalized()
-		j += step
-	return Vector3.ZERO
+## Unit XZ direction of a centreline's first segment.
+static func _first_dir(line: PackedVector3Array) -> Vector3:
+	return Vector3(line[1].x - line[0].x, 0.0, line[1].z - line[0].z).normalized()
 
 
 static func _make_arm(

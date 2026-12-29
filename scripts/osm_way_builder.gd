@@ -31,6 +31,7 @@ const CLIP_MARGIN := 3.0
 const RoadProfileScript := preload("res://scripts/road_profile.gd")
 const RoadNetworkContextScript := preload("res://scripts/road_network_context.gd")
 const RoadJunctionSolverScript := preload("res://scripts/road_junction_solver.gd")
+const RoadCentrelineScript := preload("res://scripts/road_centreline.gd")
 
 ## The solved intersection layout for the tile being built. Set by the tile
 ## manager before dispatching this tile's way builds; when null, roads are built
@@ -55,7 +56,12 @@ const MAX_TRIM_FRACTION := RoadJunctionSolverScript.MAX_TRIM_FRACTION
 const MIN_SPAN_LENGTH := RoadJunctionSolverScript.MIN_SPAN_LENGTH
 
 func build_road(way: OSMParser.OSMWay, osm_data: OSMParser.OSMData) -> MeshInstance3D:
-	var points := PolygonUtils.way_to_points(way.node_ids, osm_data.nodes)
+	# The rounded centreline, not the raw node polyline: the junction solver
+	# builds its arms from this same line, so the two must round exactly the same
+	# corners (see RoadCentreline).
+	var pinned: Dictionary = network.junction_nodes if network != null else {}
+	var line := RoadCentrelineScript.of_way(way, osm_data.nodes, pinned)
+	var points := line.points
 
 	if points.size() < 2:
 		return null
@@ -81,7 +87,7 @@ func build_road(way: OSMParser.OSMWay, osm_data: OSMParser.OSMData) -> MeshInsta
 	var trim_start := _trim_at_way_start(way)
 	# One polyline per junction-to-junction span. A way running THROUGH an
 	# intersection is cut there too, not just at its own two ends.
-	var spans := _split_at_junctions(points, way, osm_data)
+	var spans := _split_at_junctions(points, way, line)
 	if spans.is_empty():
 		# Every span was consumed by its own junction trims — the way is shorter
 		# than the intersections it connects. The caps cover that ground.
@@ -97,14 +103,14 @@ func build_road(way: OSMParser.OSMWay, osm_data: OSMParser.OSMData) -> MeshInsta
 
 	# The full (untrimmed) centreline is still what marking distances and the
 	# shader's end-fade are measured against, so keep it for the UV maths below.
-	points = PolygonUtils.way_to_points(way.node_ids, osm_data.nodes)
+	points = line.points
 	if terrain_grid_step > 0.0:
 		points = PolygonUtils.subdivide_polyline_to_terrain(
 			points, height_provider, terrain_grid_step)
 
 	# Transverse markings from OSM nodes ON this way (zebra crossings, stop and
-	# give-way lines). Built from the RAW node polyline, so each marking's
-	# metres-along is measured from the way's ORIGINAL start.
+	# give-way lines). Each marking's metres-along is measured along the rounded
+	# centreline from the way's ORIGINAL start.
 	#
 	# The ribbon no longer starts there: junction trimming cuts trim_start metres
 	# off the front, and the ribbon UVs restart from that new origin. Without
@@ -115,7 +121,8 @@ func build_road(way: OSMParser.OSMWay, osm_data: OSMParser.OSMData) -> MeshInsta
 	# The region comes from the extract's own bounds, so a Dutch map paints
 	# shark's teeth at a give-way and a British one paints a dashed line.
 	var marking_spec := RoadMarkingSpec.from_way(
-		way.node_ids, osm_data.nodes, RoadRegion.for_osm_data(osm_data))
+		way.node_ids, osm_data.nodes, RoadRegion.for_osm_data(osm_data),
+		_node_alongs(line))
 	marking_spec = marking_spec.rebased(trim_start)
 	# Cumulative along-road distance at each point, plus total length, so the
 	# ribbon UVs (metres travelled) and the shader's end-fade line up.
@@ -199,6 +206,15 @@ func build_road(way: OSMParser.OSMWay, osm_data: OSMParser.OSMData) -> MeshInsta
 	return mesh_instance
 
 
+## Distance along the centreline to each of the way's nodes, -1 where missing.
+static func _node_alongs(line: RoadCentrelineScript) -> PackedFloat32Array:
+	var out := PackedFloat32Array()
+	out.resize(line.node_point.size())
+	for k: int in range(out.size()):
+		out[k] = line.along_at_node(k)
+	return out
+
+
 ## How far this way's ribbon is cut back at its FIRST node. Exposed separately
 ## from the trimming itself because the marking spec must be rebased by exactly
 ## this distance (the ribbon's UV origin moves with it).
@@ -224,27 +240,17 @@ func _trim_at_way_start(way: OSMParser.OSMWay) -> float:
 ## Spans consumed entirely by their own trims are dropped.
 func _split_at_junctions(
 		points: PackedVector3Array, way: OSMParser.OSMWay,
-		osm_data: OSMParser.OSMData) -> Array:
+		line: RoadCentrelineScript) -> Array:
 	if network == null or points.size() < 2 or way.node_ids.is_empty():
 		return [points] as Array
 
 	# Distance along the way of every junction node on it, paired with how far
 	# the ribbon must be cut back on each side of that junction.
 	var cuts: Array = []   # [{ along, trim_before, trim_after }]
-	var along := 0.0
-	var prev_pos := Vector3.ZERO
-	var have_prev := false
 	for i: int in range(way.node_ids.size()):
 		var nid: int = way.node_ids[i]
-		if not osm_data.nodes.has(nid):
-			continue
-		var pos: Vector3 = osm_data.nodes[nid].local_pos
-		if have_prev:
-			along += _xz_distance(prev_pos, pos)
-		prev_pos = pos
-		have_prev = true
-
-		if not network.has_junction(nid):
+		var along := line.along_at_node(i)
+		if along < 0.0 or not network.has_junction(nid):
 			continue
 		# The arm LEAVING this node along the way (at_way_start=true) governs the
 		# cut on the far side; the arm ARRIVING here (false) governs the near
@@ -512,18 +518,22 @@ func _emit_road_ribbon(
 		# LAST segment of each emitted part.
 		var is_first := i == 0
 		var is_last := i == n_pts - 2
+		# Each end of a pavement segment is pushed out along ITS OWN mitre, so
+		# consecutive segments share their outer corners. Pushing both ends along
+		# the start's direction leaves the outer edges of neighbouring segments
+		# crossed or apart on every bend of a curve, which shows as a comb of
+		# ticks along the kerb.
+		var widen := SIDEWALK_WIDTH / half_w if half_w > 0.0 else 0.0
 		if has_left_sidewalk:
-			var center := Vector3(part_pts[i].x, left_edge[i].y, part_pts[i].z)
-			var outward: Vector3 = (center - left_edge[i]).normalized()
 			_add_sidewalk_segment(
-				sidewalk_st, left_edge[i], left_edge[i + 1], -outward,
+				sidewalk_st, left_edge[i], left_edge[i + 1],
+				-miter_offsets[i] * widen, -miter_offsets[i + 1] * widen,
 				is_first, is_last)
 
 		if has_right_sidewalk:
-			var center := Vector3(part_pts[i].x, right_edge[i].y, part_pts[i].z)
-			var outward: Vector3 = (right_edge[i] - center).normalized()
 			_add_sidewalk_segment(
-				sidewalk_st, right_edge[i], right_edge[i + 1], outward,
+				sidewalk_st, right_edge[i], right_edge[i + 1],
+				miter_offsets[i] * widen, miter_offsets[i + 1] * widen,
 				is_first, is_last)
 
 
@@ -849,8 +859,14 @@ func _build_ribbon_edges(points: PackedVector3Array, half_w: float, y: float) ->
 		right_edge.append(Vector3(rx, _edge_height(rx, rz, pt.y) + y, rz))
 	return { "left": left_edge, "right": right_edge }
 
-func _add_sidewalk_segment(st: SurfaceTool, edge_start: Vector3, edge_end: Vector3, outward: Vector3, add_start_cap: bool, add_end_cap: bool) -> void:
-	var offset := outward * SIDEWALK_WIDTH
+## `offset_start` and `offset_end` run from the kerb to the pavement's outer
+## edge at each end of the segment.
+func _add_sidewalk_segment(
+		st: SurfaceTool, edge_start: Vector3, edge_end: Vector3,
+		offset_start: Vector3, offset_end: Vector3,
+		add_start_cap: bool, add_end_cap: bool) -> void:
+	var outward := Vector3(
+		offset_start.x + offset_end.x, 0.0, offset_start.z + offset_end.z).normalized()
 
 	# Base each sidewalk on the terrain elevation of its edge (the edges carry
 	# pt.y + ROAD_Y), so the curb follows the DEM. SIDEWALK_BASE_Y stays the
@@ -863,8 +879,8 @@ func _add_sidewalk_segment(st: SurfaceTool, edge_start: Vector3, edge_end: Vecto
 	var inner_start_top := Vector3(edge_start.x, start_base + SIDEWALK_HEIGHT, edge_start.z)
 	var inner_end_top := Vector3(edge_end.x, end_base + SIDEWALK_HEIGHT, edge_end.z)
 
-	var outer_start := edge_start + offset
-	var outer_end := edge_end + offset
+	var outer_start := edge_start + Vector3(offset_start.x, 0.0, offset_start.z)
+	var outer_end := edge_end + Vector3(offset_end.x, 0.0, offset_end.z)
 	var outer_start_bottom := Vector3(outer_start.x, start_base, outer_start.z)
 	var outer_end_bottom := Vector3(outer_end.x, end_base, outer_end.z)
 	var outer_start_top := Vector3(outer_start.x, start_base + SIDEWALK_HEIGHT, outer_start.z)

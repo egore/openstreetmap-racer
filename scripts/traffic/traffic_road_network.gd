@@ -1,6 +1,8 @@
 class_name TrafficRoadNetwork
 extends RefCounted
 
+const RoadCentrelineScript := preload("res://scripts/road_centreline.gd")
+
 ## Drivable road graph extracted once from parsed OSM data, used by the
 ## TrafficManager to spawn and route AI cars.
 ##
@@ -579,11 +581,16 @@ func _roads_from_way(way: OSMParser.OSMWay, osm_data: OSMParser.OSMData, junctio
 	# Keep only node ids that actually resolve to a node, so ids line up 1:1 with
 	# the points (way_to_points silently skips missing nodes).
 	var present_ids: Array[int] = []
-	for nid: int in way.node_ids:
-		if osm_data.nodes.has(nid):
-			present_ids.append(nid)
+	var present_k: Array[int] = []
+	for k: int in range(way.node_ids.size()):
+		if osm_data.nodes.has(way.node_ids[k]):
+			present_ids.append(way.node_ids[k])
+			present_k.append(k)
 	if present_ids.size() < 2:
 		return out
+	# The same rounded centreline the visible road is drawn along, so cars
+	# drive the road the player sees rather than the raw node polyline.
+	var line := RoadCentrelineScript.of_way(way, osm_data.nodes, junctions)
 
 	var highway_type: String = String(way.tags["highway"])
 	var width := _width_for_way(way, highway_type)
@@ -600,8 +607,8 @@ func _roads_from_way(way: OSMParser.OSMWay, osm_data: OSMParser.OSMData, junctio
 		var is_junction: bool = junctions.has(present_ids[i])
 		if is_junction or is_last:
 			var seg := _make_segment(
-				way.id, highway_type, width, one_way,
-				present_ids, seg_start, i, osm_data)
+				way.id, highway_type, width, one_way, present_ids, seg_start, i,
+				line.between_nodes(present_k[seg_start], present_k[i]))
 			if seg != null:
 				seg.speed_limit = speed_limit
 				seg.roundabout = _is_roundabout(way.tags)
@@ -617,11 +624,10 @@ func _roads_from_way(way: OSMParser.OSMWay, osm_data: OSMParser.OSMData, junctio
 func _make_segment(
 		way_id: int, highway_type: String, width: float, one_way: bool,
 		present_ids: Array[int], from: int, to: int,
-		osm_data: OSMParser.OSMData) -> Road:
+		points: PackedVector3Array) -> Road:
 	if to - from < 1:
 		return null
 	var span_ids: Array[int] = present_ids.slice(from, to + 1)
-	var points := PolygonUtils.way_to_points(span_ids, osm_data.nodes)
 	if points.size() < 2:
 		return null
 	var length := _polyline_length(points)

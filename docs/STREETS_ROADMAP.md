@@ -108,6 +108,32 @@ grass beside it.
   more junctions (4 of 487) now fall back to the convex hull, where the fit
   leaves an acute fork less road than its corner needs.
 
+## v1.2 — rounded roads (`scripts/road_centreline.gd`)
+
+Roads used to be the OSM node polyline with mitred edges, so every node was a
+kink and a corner mapped with one node turned on the spot. `RoadCentreline`
+rounds each interior bend with a quadratic Bézier tangent to both segments,
+with the node as control point.
+
+- **Inside the corner, not through the node.** openclou's roads are Béziers
+  *through* their nodes, which is right when you place the nodes yourself. A
+  mapper puts the node on the corner, and a curve through it bulges onto the
+  verge, so here the curve cuts inside. `MAX_DEVIATION` (1.5 m) keeps a
+  single-node corner from cutting into the buildings inside it; on densely
+  noded curves the bends meet at segment midpoints and form one smooth curve.
+- **Pinned nodes.** Junction nodes (`RoadNetworkContext.junction_nodes`) and
+  way ends are never moved, so arms, caps and the traffic graph still meet
+  there.
+- **One line for everyone.** The junction solver's arms, the ribbon, marking
+  distances (`RoadMarkingSpec.from_way`'s `node_along`) and the traffic graph
+  all use it, so cars drive the road that is drawn.
+- **Pavement follows the bend.** Each end of a pavement segment is now pushed
+  out along its own mitre; using the start's direction for both ends left a
+  comb of ticks along every curve.
+
+Cost: solving rose from ~2.8 to ~3.7 ms per tile (worker thread), as each tile
+rounds every way in its halo.
+
 ## v2 — deferred, in rough priority order
 
 ### 1. Roundabouts
