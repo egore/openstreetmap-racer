@@ -212,6 +212,23 @@ count for slope smoothness.
 3. Press F5 in the editor to run (starts at the title screen; F6 on
    `scenes/main.tscn` drops straight into the world)
 
+### Exporting
+
+The presets in `export_presets.cfg` build the game into `dist/`:
+
+```sh
+godot --headless --path . --export-release "Web" dist/index.html
+```
+
+Exporting needs the export templates of exactly your Godot version (Editor →
+Manage Export Templates → Download and Install).
+
+Godot only packs the files it imports as resources. Data the game reads with
+`FileAccess` — the `.osm` maps and the `.json` metadata, car catalog and vehicle
+specs — is left out silently unless the preset's **include filter** names it.
+The presets include `data/map.*`, `data/vehicles/*` and `locations/*` (but not
+the download cache `locations/.cache/*`); add any new data folder there too.
+
 ### Controls
 
 - **W / S** — Accelerate / Brake
