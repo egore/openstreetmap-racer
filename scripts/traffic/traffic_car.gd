@@ -45,6 +45,13 @@ const _END_TOLERANCE := 1.5
 ## Steepest grade (rise/run) the body will pitch to, so a mapping glitch can't
 ## tip a car onto its nose. tan(~40 deg).
 const _MAX_GRADE := 0.84
+## Fastest (m/s) a detailed car is pulled back to the ground. On the road the
+## error is centimetres; this only matters after a knock has put it off the road.
+const _MAX_HEIGHT_CORRECTION := 3.0
+## How far (m) the underside is held above the ground surface. A hull edge sitting
+## exactly on a terrain triangle edge gets a contact with a wall-like normal and
+## stops dead; a few centimetres of air keeps it out of contact altogether.
+const _GROUND_CLEARANCE := 0.03
 ## How fast the wheels can be turned (rad/s), and how quickly they follow the
 ## pursuit command. Together they take the twitch out of the steering.
 const _STEER_RATE := 1.1
@@ -79,6 +86,10 @@ var priority_until: int = 0
 var blocker: int = 0
 ## On a roundabout: has priority over traffic entering it.
 var on_roundabout: bool = false
+## Elevation of the terrain surface at a world (x, z), as `func(x, z) -> float`
+## (NAN where unknown). Set by the manager; without it the car rides the route's
+## own heights.
+var ground_sampler: Callable = Callable()
 ## Whether the junction ahead has granted this car entry (see TrafficJunctions).
 ## Always true when there is no junction to wait for.
 var junction_granted: bool = true
@@ -590,16 +601,67 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 	var yaw_rate := TrafficDriving.yaw_rate(_speed, _wheelbase, _steer)
 	_yaw += yaw_rate * dt
 
-	var target_pitch := atan(clampf(_route.grade_at(_s), -_MAX_GRADE, _MAX_GRADE))
-	_pitch = lerpf(_pitch, target_pitch, 1.0 - exp(-5.0 * dt))
+	var fwd := Vector3(-sin(_yaw), 0.0, -cos(_yaw))
+	var fit := _ground_fit(xf.origin, fwd)
+	_pitch = atan(fit.y)
+	var origin := xf.origin
+	var limit := _MAX_HEIGHT_CORRECTION * dt
+	origin.y += clampf(fit.x - origin.y, -limit, limit)
 	var basis := Basis(Vector3.UP, _yaw) * Basis(Vector3.RIGHT, _pitch)
-	state.transform = Transform3D(basis, xf.origin)
+	state.transform = Transform3D(basis, origin)
 	state.angular_velocity = Vector3.ZERO
-	var cmd := -basis.z * _speed
+	# Horizontal speed is what the route is measured in; the climb rate that goes
+	# with it carries the body up the grade between height corrections.
+	var cmd := fwd * _speed + Vector3.UP * (_speed * fit.y)
 	state.linear_velocity = cmd
 	_cmd_vel = Vector3(cmd.x, 0.0, cmd.z)
 	_has_cmd = true
 	_sway(dt, yaw_rate)
+
+
+## Height of the ground at `point`, which lies `ahead` metres along the car's route
+## from where it is. The terrain mesh the body actually rests on when the manager
+## supplies it; else the route.
+func _ground_height(point: Vector3, ahead: float) -> float:
+	if ground_sampler.is_valid():
+		var h: float = ground_sampler.call(point.x, point.z)
+		if not is_nan(h):
+			return h
+	return _route.pos_at(_s + ahead).y
+
+
+## Where a car at `pos`, heading `fwd` (horizontal, unit), sits on the ground:
+## x is the height of its origin, y the slope (rise over run) it is pitched to.
+##
+## Height and pitch come from the ground, not from physics and not from the route.
+## A body that climbs a beat late drives its nose into the rising road, which reads
+## as a hit and puts the car into its crash slide - on a hill it would crash at the
+## foot, creep up and crash again, going nowhere. And the route is only the road's
+## nodes joined by straight lines, which on a long straight run cuts through a rise
+## or hangs over a dip by the better part of a metre; a car placed on it ends up
+## inside the terrain.
+##
+## `clear_hull` also lifts the body until its whole footprint is above the ground.
+## The pitch is only the slope between the wheels and the body cannot roll, so at
+## the foot of a ramp, over a crest or across a camber an end or an edge of the hull
+## would otherwise dig in.
+func _ground_fit(pos: Vector3, fwd: Vector3, clear_hull: bool = true) -> Vector2:
+	var half := _wheelbase * 0.5
+	var front := _ground_height(pos + fwd * half, half)
+	var rear := _ground_height(pos - fwd * half, -half)
+	var slope := clampf((front - rear) / _wheelbase, -_MAX_GRADE, _MAX_GRADE)
+	var rest := (front + rear) * 0.5
+	if clear_hull:
+		var side := fwd.cross(Vector3.UP) * (body_width * 0.5)
+		var reach := body_length * 0.5
+		rest = -INF
+		for ds: float in [-reach, 0.0, reach]:
+			var along := pos + fwd * ds
+			var lift := -ds * slope
+			rest = maxf(rest, _ground_height(along, ds) + lift)
+			rest = maxf(rest, _ground_height(along + side, ds) + lift)
+			rest = maxf(rest, _ground_height(along - side, ds) + lift)
+	return Vector2(rest + _ride_height + _GROUND_CLEARANCE, slope)
 
 
 ## Pure pursuit: wheel angle toward a point on the lane ahead, then eased in.
@@ -776,13 +838,18 @@ func _snap_to_path() -> void:
 		return
 	var pos := _route.pos_at(_s)
 	var dir := _route.dir_at(_s)
-	pos.y += _ride_height
+	var run := Vector2(dir.x, dir.z).length()
+	if ground_sampler.is_valid() and run > 0.0001:
+		var fit := _ground_fit(pos, Vector3(dir.x, 0.0, dir.z) / run, _detailed)
+		pos.y = fit.x
+		dir.y = fit.y * run
+	else:
+		pos.y += _ride_height
 	global_position = pos
 	var target: Variant = _slope_basis(dir)
 	if target != null:
 		global_transform.basis = target
 		_yaw = atan2(-dir.x, -dir.z)
-		var run := Vector2(dir.x, dir.z).length()
 		_pitch = atan(clampf(dir.y / run, -_MAX_GRADE, _MAX_GRADE)) if run > 0.0001 else 0.0
 
 
