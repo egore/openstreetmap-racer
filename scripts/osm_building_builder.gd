@@ -167,6 +167,7 @@ func _build_building_mesh(points: PackedVector3Array, tags: Dictionary, id: int,
 
 	var root := Node3D.new()
 	root.name = "Building_%d" % id
+	root.add_to_group(BuildingFader.GROUP)
 
 	# Lift the whole building onto the terrain. All wall/roof geometry below is
 	# built relative to BUILDING_Y (0); translating the rigid root by the footprint
