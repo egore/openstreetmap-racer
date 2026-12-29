@@ -71,7 +71,8 @@ exactly backwards.
 ### Layers
 `layer` / `bridge` / `tunnel` now separate crossing roads vertically instead of
 by paint order, inferring a level from `bridge=yes` / `tunnel=yes` when `layer`
-is omitted. Tunnels are no longer drawn on the surface.
+is omitted. Tunnels are no longer drawn on the surface. (The v1 mechanism, a flat
+5 m lift, was replaced in v3 — see *v3 — bridges and elevated roads*.)
 
 ### Surface detection — `scripts/surface_detector.gd`
 Now tests real mesh triangles rather than bounding boxes. The AABB approximation
@@ -138,6 +139,109 @@ with the node as control point.
 
 Cost: solving rose from ~2.8 to ~3.7 ms per tile (worker thread), as each tile
 rounds every way in its halo.
+
+## v3 — bridges and elevated roads
+
+### Where bridges stand after v1
+
+`layer` / `bridge` / `tunnel` separate crossing roads, but only by a placeholder:
+`RoadProfile.layer_offset()` is `layer × 5 m`, applied to the whole ribbon as
+`mesh_instance.position.y`. That is a flat plank, not a bridge.
+
+1. **A 5 m step at both ends.** Junction caps, approach roads and terrain stay at
+   ground level; only the bridge is lifted.
+2. **The deck is draped, then lifted.** It follows every DEM bump plus 5 m. The
+   Copernicus DEM is a *surface* model, so a dyke is terrain: the 650 m
+   `Dammenweg` bridge samples 7.5 → 11 → 0 m, and a flat +5 m floats over it.
+3. **Nothing collides with it.** The only road-related physics body is the
+   terrain trimesh, so the player and every AI car drive at ground level,
+   through or under the visible deck.
+4. **Traffic ignores layers.** `TrafficRoadNetwork` uses the DEM height of each
+   node, and tunnel roads are only skipped when *drawing*, so AI cars still drive
+   them.
+5. **`layer=1` without `bridge=*` is lifted too** (ramps, embankments).
+
+In the baked Zeeland tiles there are 242 distinct bridge ways. The median is 12 m
+long, 90 % are under 53 m, 163 are footways/paths/cycleways, and nearly all are a
+two-node way over a ditch or canal. A 5 m clearance is wrong for nearly all of
+them.
+
+### Design: one vertical profile per elevated way
+
+Everything that needs the height of a bridge reads the same pure profile instead
+of a node offset.
+
+- **`BridgeProfile`** (`scripts/bridge_profile.gd`) — pure maths, no scene tree.
+  Given stations along a way, the ground height under each, and the clearance each
+  needs, it returns the lowest deck line that
+  - is anchored at the ground (or at an approach ramp's height) at both ends,
+  - never climbs steeper than `MAX_GRADE` (6 %),
+  - clears `ground + clearance` everywhere it physically can, and
+  - has its crest eased so it reads as a vertical curve, not a tent.
+  Short bridges stay almost flat, as in reality: a 12 m bridge cannot rise more
+  than ~0.4 m at 6 %.
+- **`RoadElevation`** (`scripts/road_elevation.gd`) — plans every elevated way of
+  a tile's road halo: which ways are bridges, what each crosses (and so how much
+  clearance it needs), and which ground-level ways must ramp up to meet a bridge
+  end. Pure and deterministic like the junction solver, and for the same reason:
+  tiles solve against the same halo and so build the same deck. Every input is
+  bounded in reach (ramps ≤ 150 m, clearance ramps ≤ ~85 m), well inside the
+  one-tile halo, so no tile needs to see a whole 650 m bridge's surroundings.
+- **`RoadNetworkContext.elevations`** carries the plan; the way builder, the
+  traffic graph and the vegetation placer read it.
+- **`BridgeStructure`** (`scripts/bridge_structure.gd`) — everything built under
+  and beside the deck: soffit, fascia, parapets, piers, abutments, colliders.
+
+### Rules
+
+- Only `bridge=*` ways ride above the ground. `layer` only decides which crossing
+  needs clearance, so a `layer=1` ramp is no longer lifted 5 m.
+- Clearance is by what is crossed: ~5 m over a road or railway on a lower layer,
+  ~2 m over a waterway, ~1 m otherwise (ditches, unmapped gaps).
+- Vertices carry absolute Y. Nothing is lifted by `position.y` any more.
+- A bridge end that is a junction (3+ arms) stays at ground height, because the
+  junction cap is draped on the terrain. Only a plain continuation can be raised
+  and ramped.
+- Approach ramps are solid: the road is raised, the sides are skirted down to the
+  terrain and the collider fills the embankment.
+- Tunnels are not drawn, not driven and carry no trees.
+
+### Staging
+
+| Step | Work | Result |
+| --- | --- | --- |
+| 1 | `BridgeProfile` + tests; bridge-only lift; absolute-Y vertices | No more 5 m steps or floating planks |
+| 2 | Deck colliders; traffic reads the profile; tunnels leave the traffic graph | Bridges are drivable by the player and AI |
+| 3 | Soffit, fascia, parapets, piers; rail and waterway bridges; no trees/lamps on decks | Bridges read as bridges |
+| 4 | Crossing-aware clearance; approach ramps | Overpasses clear the road below |
+
+### Status
+
+### Bridges — what shipped
+
+All four steps are in.
+
+- **Deck line.** `BridgeProfile` solves the lowest deck at ≤ 6 % grade; bridge ways
+  chained through plain continuation nodes are solved as one run, so a long bridge
+  split into several ways has one smooth deck.
+- **Clearance.** `RoadElevation` finds what each run crosses (road 5.0 m, path
+  2.8 m, rail 5.5 m, navigable water 3.0 m, otherwise 1 m) and lifts only as far as
+  needed. Plans lifting less than 0.15 m are dropped and drawn flush.
+- **Approaches.** Ground-level continuation ways ramp up to a raised bridge end
+  (≤ 150 m, ≥ 0.75 m lift) as embankments with retaining skirts and solid colliders.
+- **Structure.** Soffit, fascia, parapets (≥ 0.6 m up) and piers (≥ 1.5 m clear)
+  under road, rail and waterway bridges; convex colliders for the player's wheels.
+- **Traffic.** `TrafficRoadNetwork` follows the same plans, so AI cars drive on the
+  deck; tunnel ways are left out of the graph.
+- **Decorations.** Lamps and other nodes on a bridge are lifted onto the deck (as
+  copies, since nodes are shared across tiles); trees keep off bridge footprints.
+- **Tile borders.** Plans only depend on things within the 3×3 halo (ramps ≤ 150 m),
+  so neighbouring tiles agree on the deck height. Checked on the baked Zeeland tiles:
+  41 bridges seen from several tiles, 0 disagreeing profiles; planning averages
+  ~6.5 ms per tile with a bridge (max 41 ms).
+
+Not done: a visual pass in a real window, and traffic cars that follow terrain
+(`ground_sampler`) must not pull cars off decks once that lands.
 
 ## v2 — deferred, in rough priority order
 
