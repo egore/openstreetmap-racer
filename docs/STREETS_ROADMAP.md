@@ -107,6 +107,11 @@ grass beside it.
   longer rounded trims alone would have made it 58; fitted, it is 0. Three
   more junctions (4 of 487) now fall back to the convex hull, where the fit
   leaves an acute fork less road than its corner needs.
+- **Corner pavement meets the road's.** Its outer edge leaves each mouth square
+  to the road, like the road's own pavement ends, instead of along a chord a
+  few degrees off (a 7–8 cm notch), and it has an outer wall like the road's.
+  openclou also blends pavement width and kerb height round the corner; both
+  are constants here, so there is nothing to blend.
 
 ## v1.2 — rounded roads (`scripts/road_centreline.gd`)
 

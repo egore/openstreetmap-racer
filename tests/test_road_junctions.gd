@@ -496,6 +496,88 @@ func test_kerb_corners_sit_on_the_edge_of_the_cap() -> void:
 			.is_less(0.02)
 
 
+## The skewed crossing with pavements on every side, solved, and its kerb mesh.
+func _skewed_kerbed_junction() -> Dictionary:
+	var data := OSMParser.OSMData.new()
+	data.nodes = {
+		1: _node(1, -60.0, 0.0), 2: _node(2, 0.0, 0.0), 3: _node(3, 60.0, 0.0),
+		4: _node(4, -30.0, -52.0), 5: _node(5, 30.0, 52.0),
+	}
+	var tags := {"highway": "residential", "sidewalk": "both"}
+	data.ways = {1: _way(1, [1, 2, 3], tags), 2: _way(2, [4, 2, 5], tags)}
+	var ways: Array = [data.ways[1], data.ways[2]]
+	var net := RoadNetworkContext.build(ways, ways, data.nodes, [])
+	var junction: RoadJunctionSolver.Junction = net.owned_junctions()[0]
+	var lookup := {
+		1: {"left": true, "right": true},
+		2: {"left": true, "right": true},
+	}
+	var mi := OSMJunctionBuilder.new().build_junction(junction, lookup)
+	var mdt := MeshDataTool.new()
+	if mi != null:
+		mdt.create_from_surface(mi.mesh, mi.mesh.get_surface_count() - 1)
+		mi.free()
+	return {"junction": junction, "kerbs": mdt}
+
+
+func test_kerb_corner_meets_the_road_pavement_square_at_each_mouth() -> void:
+	# The road's pavement ends in a straight cut square to the road, its outer
+	# corner one pavement width out from the kerb. The corner piece must start
+	# from that very point, or a wedge opens (or overlaps) where they meet.
+	var fx := _skewed_kerbed_junction()
+	var junction: RoadJunctionSolver.Junction = fx["junction"]
+	var mdt: MeshDataTool = fx["kerbs"]
+	var count := junction.arms.size()
+	for i: int in range(count):
+		var corner: PackedVector3Array = junction.corners[i]
+		if corner.size() <= 2:
+			continue
+		var a: RoadJunctionSolver.Arm = junction.arms[i]
+		var b: RoadJunctionSolver.Arm = junction.arms[(i + 1) % count]
+		var expected := [
+			corner[0] + a.lateral_at(a.trim) * RoadProfile.SIDEWALK_WIDTH,
+			corner[corner.size() - 1] - b.lateral_at(b.trim) * RoadProfile.SIDEWALK_WIDTH,
+		]
+		for want: Vector3 in expected:
+			var nearest := INF
+			for vi: int in range(mdt.get_vertex_count()):
+				var v := mdt.get_vertex(vi)
+				nearest = minf(nearest, Vector2(v.x - want.x, v.z - want.z).length())
+			assert_float(nearest) \
+				.override_failure_message(
+					"corner %d misses the road pavement's outer corner by %.3f m"
+					% [i, nearest]) \
+				.is_less(0.005)
+
+
+func test_kerb_corner_has_an_outer_wall() -> void:
+	# The road's pavement is a closed slab with a wall on its outer side. The
+	# corner piece must be one too, or it reads as a sheet floating above the
+	# verge with a hollow edge.
+	# A wall standing a pavement's width away from every kerb line can only be
+	# the outer one; the kerb face itself stands on the kerb line.
+	var fx := _skewed_kerbed_junction()
+	var mdt: MeshDataTool = fx["kerbs"]
+	var junction: RoadJunctionSolver.Junction = fx["junction"]
+	var outer_walls := 0
+	for f: int in range(mdt.get_face_count()):
+		if absf(mdt.get_face_normal(f).y) > 0.1:
+			continue
+		var p := mdt.get_vertex(mdt.get_face_vertex(f, 0))
+		var from_kerb := INF
+		for corner: PackedVector3Array in junction.corners:
+			for k: int in range(corner.size() - 1):
+				var q := Geometry2D.get_closest_point_to_segment(
+					Vector2(p.x, p.z), Vector2(corner[k].x, corner[k].z),
+					Vector2(corner[k + 1].x, corner[k + 1].z))
+				from_kerb = minf(from_kerb, q.distance_to(Vector2(p.x, p.z)))
+		if from_kerb > RoadProfile.SIDEWALK_WIDTH * 0.5:
+			outer_walls += 1
+	assert_int(outer_walls) \
+		.override_failure_message("the corner pavement has no outer wall") \
+		.is_greater(0)
+
+
 func test_ribbon_rounds_a_corner_mapped_with_one_node() -> void:
 	# The ribbon used to mitre its edges at every node, so a corner mapped with
 	# a single node turned on the spot with a sharp outer point. It is now drawn

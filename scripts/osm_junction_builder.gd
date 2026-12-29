@@ -455,7 +455,7 @@ func _emit_kerb_corners(
 			continue
 		if not _arm_side_has_kerb(b, sidewalk_lookup, false):
 			continue
-		if _emit_one_corner(st, junction, junction.corners[i]):
+		if _emit_one_corner(st, junction, junction.corners[i], a, b):
 			emitted = true
 	return emitted
 
@@ -481,7 +481,8 @@ func _arm_side_has_kerb(
 ## Build the pavement wedge for a single corner between two arms.
 func _emit_one_corner(
 		st: SurfaceTool, junction: RoadJunctionSolverScript.Junction,
-		inner_pts: PackedVector3Array) -> bool:
+		inner_pts: PackedVector3Array,
+		a: RoadJunctionSolverScript.Arm, b: RoadJunctionSolverScript.Arm) -> bool:
 	var centre := junction.center
 
 	# The inner edge is the solver's own kerb line, from arm a's RIGHT mouth
@@ -500,7 +501,16 @@ func _emit_one_corner(
 	# constant depth all the way round instead of pinching where the curve turns
 	# fastest (which a radial push from the junction centre does).
 	var depth := RoadProfileScript.SIDEWALK_WIDTH
-	var outer_pts := _offset_curve_outward(inner_pts, centre, depth)
+	var normals := _outward_normals(inner_pts, centre)
+	# The road's own pavement ends square to the road at each mouth, so the
+	# corner must leave each mouth at exactly that angle. The normal estimated
+	# from the neighbouring samples is a chord there, a few degrees off, which
+	# opened a notch of several centimetres where the two pavements meet.
+	normals[0] = a.lateral_at(a.trim)
+	normals[normals.size() - 1] = -b.lateral_at(b.trim)
+	var outer_pts := PackedVector3Array()
+	for k: int in range(inner_pts.size()):
+		outer_pts.append(inner_pts[k] + normals[k] * depth)
 
 	var kerb_h := RoadProfileScript.SIDEWALK_HEIGHT
 	# Ramp profile: full kerb height through the middle of the corner, dropping
@@ -516,10 +526,14 @@ func _emit_one_corner(
 		var o0 := outer_pts[i]
 		var o1 := outer_pts[i + 1]
 
+		var facing := normals[i] + normals[i + 1]
+
 		# Top surface of the pavement.
 		_add_raised_quad(st, i0, i1, o1, o0, h0, h1, h1, h0)
 		# Kerb face toward the road, which is what gives the corner its edge.
-		_add_kerb_face(st, i0, i1, h0, h1)
+		_add_wall(st, i0, i1, h0, h1, -facing)
+		# And the outer face, closing the slab like the road's own pavement.
+		_add_wall(st, o0, o1, h0, h1, facing)
 	return true
 
 
@@ -538,15 +552,14 @@ func _ramp_height(i: int, n: int, full_height: float) -> float:
 	return full_height * (float(edge_dist) / float(ramp))
 
 
-## Offset a curve away from the carriageway by `depth`, using each point's own
-## outward normal so the pavement keeps a constant width around the bend.
+## Unit normal at each point of a kerb line, pointing away from the
+## carriageway so the pavement keeps a constant width around the bend.
 ##
-## "Outward" is disambiguated by the junction centre: the normal is flipped when
-## it points back toward the intersection, so the pavement always lands on the
-## far side of the kerb from the road.
-func _offset_curve_outward(
-		curve: PackedVector3Array, centre: Vector3,
-		depth: float) -> PackedVector3Array:
+## "Away" is disambiguated by the junction centre: the normal is flipped when it
+## points back toward the intersection, so the pavement always lands on the far
+## side of the kerb from the road.
+func _outward_normals(
+		curve: PackedVector3Array, centre: Vector3) -> PackedVector3Array:
 	var out := PackedVector3Array()
 	var n := curve.size()
 	for i: int in range(n):
@@ -558,13 +571,11 @@ func _offset_curve_outward(
 			tangent = Vector3(1.0, 0.0, 0.0)
 		tangent = tangent.normalized()
 		var normal := Vector3(-tangent.z, 0.0, tangent.x)
-		# Point it away from the junction centre.
 		var p: Vector3 = curve[i]
 		var to_centre := Vector3(centre.x - p.x, 0.0, centre.z - p.z)
 		if normal.dot(to_centre) > 0.0:
 			normal = -normal
-		out.append(Vector3(
-			p.x + normal.x * depth, p.y, p.z + normal.z * depth))
+		out.append(normal)
 	return out
 
 
@@ -579,18 +590,16 @@ func _add_raised_quad(
 	PolygonUtils.add_quad_facing(st, va, vb, vc, vd, Vector3.UP)
 
 
-## Emit the vertical kerb face along the inner (road-facing) edge of a corner.
-## Zero-height stretches (the dropped-kerb ramps) are skipped so the ramp reads
-## as flush with the road rather than as a paper-thin wall.
-func _add_kerb_face(
+## Emit a vertical face of a corner's pavement between two points, facing
+## `facing`. Zero-height stretches (the dropped-kerb ramps) are skipped so the
+## ramp reads as flush with the road rather than as a paper-thin wall.
+func _add_wall(
 		st: SurfaceTool, p0: Vector3, p1: Vector3,
-		h0: float, h1: float) -> void:
+		h0: float, h1: float, facing: Vector3) -> void:
 	if h0 <= 0.001 and h1 <= 0.001:
 		return
 	var base0 := Vector3(p0.x, _height_at(p0.x, p0.z), p0.z)
 	var base1 := Vector3(p1.x, _height_at(p1.x, p1.z), p1.z)
 	var top0 := Vector3(base0.x, base0.y + h0, base0.z)
 	var top1 := Vector3(base1.x, base1.y + h1, base1.z)
-	# Face points away from the junction centre (toward the road it kerbs).
-	var outward := (p1 - p0).cross(Vector3.UP).normalized()
-	PolygonUtils.add_quad_facing(st, base0, base1, top1, top0, outward)
+	PolygonUtils.add_quad_facing(st, base0, base1, top1, top0, facing)
