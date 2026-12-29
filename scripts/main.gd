@@ -17,6 +17,12 @@ const SceneFlowScript := preload("res://scripts/scene_flow.gd")
 const RunSessionScript := preload("res://scripts/run_session.gd")
 const RunControllerScript := preload("res://scripts/run_controller.gd")
 const GrassFieldScript := preload("res://scripts/grass_field.gd")
+const SprintRouteScript := preload("res://scripts/sprint_route.gd")
+const NavigationScript := preload("res://scripts/navigation.gd")
+
+## Free-drive destinations (N) are planned this far away, in metres of driving.
+const DESTINATION_MIN_DISTANCE := 900.0
+const DESTINATION_MAX_DISTANCE := 2000.0
 
 ## Spawn progress for the loading screen: `fraction` runs 0..1 over building the
 ## spawn tiles and settling the world; `status` names the current step.
@@ -108,6 +114,9 @@ var _is_world_ready: bool = false
 
 ## The timed run in progress, or null in free drive.
 var _run: RunControllerScript = null
+
+## Directions to the free-drive destination, created on the first N press.
+var _navigation: NavigationScript = null
 
 func _ready() -> void:
 	# Keep handling input even while the tree is paused so Escape can resume.
@@ -229,6 +238,8 @@ func _process(delta: float) -> void:
 	# Escape toggles the pause state.
 	if not _is_world_ready:
 		return
+	if _navigation != null:
+		_navigation.update(car.global_position)
 	# The results card owns the screen (and the pause) until it's dismissed.
 	if _run != null and _run.is_showing_results():
 		return
@@ -256,6 +267,7 @@ func _process(delta: float) -> void:
 ##   F5  toggle wet-road weather
 ##   P   save a screenshot (see scripts/screenshot.gd)
 ##   T   cycle chase -> isometric -> top-down camera (see top_down_camera.gd)
+##   N   free drive: plan a new destination with turn-by-turn directions
 func _unhandled_key_input(event: InputEvent) -> void:
 	var key := event as InputEventKey
 	if key == null or not key.pressed or key.echo:
@@ -273,6 +285,8 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		_take_screenshot()
 	elif key.keycode == KEY_T:
 		cycle_camera()
+	elif key.keycode == KEY_N and game_mode == RunSessionScript.Mode.FREE_DRIVE:
+		plan_destination()
 
 
 ## Step to the next camera mode: chase -> isometric -> top-down -> chase.
@@ -407,6 +421,30 @@ func _on_world_ready(_osm_data: OSMParser.OSMData) -> void:
 
 func is_world_ready() -> bool:
 	return _is_world_ready
+
+
+## Free drive: plan a destination across town from where the car is heading and
+## show turn-by-turn directions and the route on the minimap. Purely optional;
+## pressing N again plans a new one. Returns false when no route could be
+## planned (no road graph yet, or no road under the car).
+func plan_destination() -> bool:
+	if not _is_world_ready:
+		return false
+	var net := traffic_manager.road_network()
+	if net == null:
+		return false
+	var route := SprintRouteScript.plan(net, car.global_position, car.global_transform.basis.z,
+		DESTINATION_MIN_DISTANCE, DESTINATION_MAX_DISTANCE)
+	if route == null:
+		return false
+	if _navigation == null:
+		_navigation = NavigationScript.new()
+		_navigation.name = "Navigation"
+		add_child(_navigation)
+	_navigation.set_route(route.points, route.road_names)
+	# Only the destination is marked; the checkpoints are a sprint's business.
+	$HUD/Minimap.set_route(route.points, PackedVector3Array([route.points[route.points.size() - 1]]))
+	return true
 
 
 ## The player left a timed run for free drive: drop the clock, keep the world.

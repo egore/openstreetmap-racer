@@ -22,6 +22,7 @@ const CheckpointTrackerScript := preload("res://scripts/checkpoint_tracker.gd")
 const CheckpointMarkersScript := preload("res://scripts/checkpoint_markers.gd")
 const TrafficRoadNetworkScript := preload("res://scripts/traffic/traffic_road_network.gd")
 const Units := preload("res://scripts/units.gd")
+const NavigationScript := preload("res://scripts/navigation.gd")
 
 ## The player chose to keep driving without the clock (or no course could be
 ## planned); main drops back to free drive and frees this node.
@@ -41,6 +42,8 @@ var profile_path: String = ProfileStoreScript.DEFAULT_PATH
 var route: SprintRouteScript = null
 
 var _hud: RunHudScript
+## Sprint only: turn-by-turn directions along the course.
+var _navigation: NavigationScript = null
 var _results: ResultsScreenScript
 var _markers: CheckpointMarkersScript
 var _checkpoints: CheckpointTrackerScript
@@ -105,6 +108,11 @@ func _plan_course() -> bool:
 	_markers.set_gates(route.checkpoints)
 	if minimap != null:
 		minimap.set_route(route.points, route.checkpoints)
+	if _navigation == null:
+		_navigation = NavigationScript.new()
+		_navigation.name = "Navigation"
+		add_child(_navigation)
+	_navigation.set_route(route.points, route.road_names)
 	return true
 
 
@@ -122,6 +130,8 @@ func _start_run() -> void:
 func _process(delta: float) -> void:
 	if get_tree().paused or car == null:
 		return
+	if _navigation != null:
+		_navigation.update(car.global_position)
 	match session.tick(delta, car.linear_velocity.length(), car.get_kudos()):
 		RunSessionScript.Cue.GO:
 			car.reset_kudos()

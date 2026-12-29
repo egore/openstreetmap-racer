@@ -15,6 +15,8 @@ const TrafficRoadNetworkScript := preload("res://scripts/traffic/traffic_road_ne
 
 ## The driven line, start to finish, in world space.
 var points := PackedVector3Array()
+## Street name (or route ref, "" when neither is mapped) at each of `points`.
+var road_names: Array[String] = []
 ## Gate positions along `points`, in driving order; the last is the finish.
 var checkpoints := PackedVector3Array()
 ## Driving distance (m) from the start to each checkpoint.
@@ -70,18 +72,28 @@ static func plan(net: TrafficRoadNetworkScript, start: Vector3, heading: Vector3
 
 	var route := SprintRoute.new()
 	route.points = lead
+	var start_name := _road_name(start_road)
+	for _i: int in lead.size():
+		route.road_names.append(start_name)
 	for step: Array in _path_to(search["prev"], target):
 		var road: TrafficRoadNetworkScript.Road = step[0]
 		var pts := road.points.duplicate()
 		if step[1]:
 			pts.reverse()
 		route.points.append_array(pts.slice(1))
+		var name := _road_name(road)
+		for _i: int in range(1, pts.size()):
+			route.road_names.append(name)
 	route.length = _polyline_length(route.points)
 	if route.length < min_length * 0.3:
 		return null
 	route._place_checkpoints(checkpoint_spacing)
 	route.id = "%d_%d" % [start_road.segment_id, target]
 	return route
+
+
+static func _road_name(road: TrafficRoadNetworkScript.Road) -> String:
+	return road.name if road.name != "" else road.ref
 
 
 ## Driving distance from the start to a world position's closest point on the

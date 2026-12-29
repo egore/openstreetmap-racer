@@ -28,6 +28,13 @@ func test_the_course_starts_at_the_car_and_leaves_along_its_heading() -> void:
 	assert_float(back.points[1].x).is_less(100.0)
 
 
+func test_every_point_of_the_course_has_its_street() -> void:
+	var route := SprintRouteScript.plan(_grid(), Vector3(100, 0, 0), Vector3.RIGHT)
+	assert_int(route.road_names.size()) \
+		.override_failure_message("road_names runs parallel to points") \
+		.is_equal(route.points.size())
+
+
 func test_the_course_is_one_connected_line() -> void:
 	var route := SprintRouteScript.plan(_grid(), Vector3(100, 0, 0), Vector3.RIGHT)
 	for i in range(route.points.size() - 1):
