@@ -133,3 +133,36 @@ func test_degenerate_inputs_do_not_crash() -> void:
 		PackedFloat32Array([0.0]), PackedFloat32Array([0.0]),
 		PackedFloat32Array([1.0]), 2.0, 2.0)
 	assert_float(one.height_at(0.0)).is_equal(2.0)
+
+
+func test_a_deck_between_high_banks_does_not_sag_to_the_river() -> void:
+	# 20 m bluffs either side of a river valley: the deck runs straight across
+	# instead of dipping down until it only just clears the water.
+	var st := _stations(300.0, 8.0)
+	var ground := PackedFloat32Array()
+	for s: float in st:
+		ground.append(20.0 if s < 30.0 or s > 270.0 else 0.0)
+	var p := BridgeProfile.solve(st, ground, _filled(st.size(), 3.0), 20.0, 20.0)
+	for i: int in range(st.size()):
+		assert_float(p.heights[i]) \
+			.override_failure_message("deck sags below its banks at station %d" % i) \
+			.is_greater_equal(20.0 - 0.001)
+
+
+func test_a_deck_between_uneven_banks_runs_straight() -> void:
+	var st := _stations(300.0, 8.0)
+	var p := BridgeProfile.solve(
+		st, _filled(st.size(), 0.0), _filled(st.size(), 1.0), 18.0, 12.0)
+	assert_float(p.height_at(150.0)).is_equal_approx(15.0, 0.05)
+	assert_float(_max_grade(p)).is_less_equal(BridgeProfile.MAX_GRADE + 0.001)
+
+
+func test_a_pin_splits_the_chord() -> void:
+	# A junction mid-deck holds it on the ground; each half runs straight from its
+	# bank to the junction rather than staying up at bank height.
+	var st := _stations(400.0, 8.0)
+	var mid := st.size() / 2
+	var p := BridgeProfile.solve(
+		st, _filled(st.size(), 0.0), _filled(st.size(), 0.5), 10.0, 10.0, {mid: 0.0})
+	assert_float(p.heights[mid]).is_equal_approx(0.0, 0.001)
+	assert_float(p.height_at(100.0)).is_between(4.0, 6.0)

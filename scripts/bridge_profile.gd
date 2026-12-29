@@ -10,7 +10,8 @@ extends RefCounted
 ##
 ## The result is the LOWEST line that
 ##   * starts and ends at the heights it is anchored to,
-##   * never climbs or falls steeper than `max_grade`, and
+##   * never climbs or falls steeper than `max_grade`,
+##   * never sags below the straight line between its anchors, and
 ##   * stays at or above `ground + clearance` wherever the grade allows it.
 ##
 ## Lowest, because a bridge only needs to be as high as the thing it crosses. A
@@ -18,6 +19,11 @@ extends RefCounted
 ## than ~0.4 m at 6 %), while a long viaduct climbs onto a plateau and stays there.
 ## Where the grade does not allow the full clearance, the line falls short of it
 ## rather than turning into a ramp nobody could drive.
+##
+## But never lower than the chord: a deck spanning between two high banks runs
+## straight across, as a real one does, instead of dipping towards the river
+## until it only just clears the water. Without this a smoothed DEM, which no
+## longer shows the deck itself, would turn every valley bridge into a V.
 
 ## Steepest a deck may climb or fall (rise / run). A road is built to 6-8 %.
 const MAX_GRADE := 0.06
@@ -59,11 +65,14 @@ static func solve(
 	var s0 := stations_in[0]
 	var s_end := stations_in[last]
 
-	# The lowest the deck is asked to be at each station, held back to what the
-	# grade can reach from the anchors and pins. A floor nobody can climb to would
-	# otherwise drag the whole line up to a height the ends cannot meet.
+	# The lowest the deck is asked to be at each station (the clearance, or the
+	# chord between the anchors either side when that is higher), held back to
+	# what the grade can reach from the anchors and pins. A floor nobody can climb
+	# to would otherwise drag the whole line up to a height the ends cannot meet.
+	var anchors := _anchors(n, start_height, end_height, pins)
 	var floor_h := PackedFloat32Array()
 	floor_h.resize(n)
+	var k := 0
 	for i: int in range(n):
 		var s := stations_in[i]
 		var reach := minf(
@@ -71,7 +80,14 @@ static func solve(
 			end_height + max_grade * (s_end - s))
 		for p: int in pins:
 			reach = minf(reach, float(pins[p]) + max_grade * absf(s - stations_in[p]))
-		floor_h[i] = minf(ground[i] + clearance[i], reach)
+		while k < anchors.size() - 2 and int(anchors[k + 1].x) <= i:
+			k += 1
+		var a := anchors[k]
+		var b := anchors[k + 1]
+		var sa := stations_in[int(a.x)]
+		var sb := stations_in[int(b.x)]
+		var chord := a.y if sb <= sa else lerpf(a.y, b.y, (s - sa) / (sb - sa))
+		floor_h[i] = minf(maxf(ground[i] + clearance[i], chord), reach)
 	floor_h[0] = start_height
 	floor_h[last] = end_height
 	for p: int in pins:
@@ -106,6 +122,20 @@ static func solve(
 		h[p] = float(pins[p])
 
 	out.heights = h
+	return out
+
+
+## The stations the deck is held at, as (index, height) in station order: the
+## two ends and every pin.
+static func _anchors(
+		n: int, start_height: float, end_height: float, pins: Dictionary) -> Array[Vector2]:
+	var out: Array[Vector2] = [Vector2(0, start_height)]
+	var inner: Array = pins.keys()
+	inner.sort()
+	for p: int in inner:
+		if p > 0 and p < n - 1:
+			out.append(Vector2(p, float(pins[p])))
+	out.append(Vector2(n - 1, end_height))
 	return out
 
 

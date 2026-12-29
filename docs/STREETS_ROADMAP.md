@@ -230,6 +230,8 @@ All four steps are in.
 - **Deck line.** `BridgeProfile` solves the lowest deck at ≤ 6 % grade; bridge ways
   chained through plain continuation nodes are solved as one run, so a long bridge
   split into several ways has one smooth deck.
+  The deck never sags below the chord between its anchors, so a bridge between
+  two high banks runs straight across instead of dipping towards the river.
 - **Clearance.** `RoadElevation` finds what each run crosses (road 5.0 m, path
   2.8 m, rail 5.5 m, navigable water 3.0 m, otherwise 1 m) and lifts only as far as
   needed. Plans lifting less than 0.15 m are dropped and drawn flush.
