@@ -493,6 +493,12 @@ custom_minimum_size = Vector2(0, 44)
 layout_mode = 2
 text = "Motion blur"
 
+[node name="GrassToggle" type="CheckButton" parent="PauseMenu/CenterContainer/Panel/Margin/Columns/Settings" unique_id=300100017]
+custom_minimum_size = Vector2(0, 44)
+layout_mode = 2
+button_pressed = true
+text = "Grass detail"
+
 [node name="DrivingAssistsToggle" type="CheckButton" parent="PauseMenu/CenterContainer/Panel/Margin/Columns/Settings" unique_id=300100015]
 custom_minimum_size = Vector2(0, 44)
 layout_mode = 2
@@ -527,14 +533,20 @@ theme_override_fonts/font = ExtResource("19_display")
 theme_override_font_sizes/font_size = 24
 text = "BACK TO THE ROAD  →"
 
-[node name="MainMenuButton" type="Button" parent="PauseMenu/CenterContainer/Panel/Margin/Columns/Settings" unique_id=300100016]
+[node name="ExitRow" type="HBoxContainer" parent="PauseMenu/CenterContainer/Panel/Margin/Columns/Settings"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="MainMenuButton" type="Button" parent="PauseMenu/CenterContainer/Panel/Margin/Columns/Settings/ExitRow" unique_id=300100016]
 custom_minimum_size = Vector2(0, 36)
 layout_mode = 2
+size_flags_horizontal = 3
 theme_override_font_sizes/font_size = 13
 text = "Main menu"
 
-[node name="QuitButton" type="Button" parent="PauseMenu/CenterContainer/Panel/Margin/Columns/Settings" unique_id=300100007]
+[node name="QuitButton" type="Button" parent="PauseMenu/CenterContainer/Panel/Margin/Columns/Settings/ExitRow" unique_id=300100007]
 custom_minimum_size = Vector2(0, 36)
 layout_mode = 2
+size_flags_horizontal = 3
 theme_override_font_sizes/font_size = 13
 text = "Quit game"

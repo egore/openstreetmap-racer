@@ -16,6 +16,7 @@ const TopDownCameraScript := preload("res://scripts/top_down_camera.gd")
 const SceneFlowScript := preload("res://scripts/scene_flow.gd")
 const RunSessionScript := preload("res://scripts/run_session.gd")
 const RunControllerScript := preload("res://scripts/run_controller.gd")
+const GrassFieldScript := preload("res://scripts/grass_field.gd")
 
 ## Spawn progress for the loading screen: `fraction` runs 0..1 over building the
 ## spawn tiles and settling the world; `status` names the current step.
@@ -55,8 +56,8 @@ const _WARMUP_FRAMES := 30
 @onready var street_banner: Control = $HUD/StreetBanner
 @onready var pause_menu: CanvasLayer = $PauseMenu
 @onready var resume_button: Button = $PauseMenu/CenterContainer/Panel/Margin/Columns/Settings/ResumeButton
-@onready var quit_button: Button = $PauseMenu/CenterContainer/Panel/Margin/Columns/Settings/QuitButton
-@onready var main_menu_button: Button = $PauseMenu/CenterContainer/Panel/Margin/Columns/Settings/MainMenuButton
+@onready var quit_button: Button = $PauseMenu/CenterContainer/Panel/Margin/Columns/Settings/ExitRow/QuitButton
+@onready var main_menu_button: Button = $PauseMenu/CenterContainer/Panel/Margin/Columns/Settings/ExitRow/MainMenuButton
 @onready var pause_eyebrow: Label = $PauseMenu/CenterContainer/Panel/Margin/Columns/Identity/Eyebrow
 ## Starts with the drive (not while the world builds) and, being an ordinary
 ## AudioStreamPlayer, pauses with the tree.
@@ -70,6 +71,8 @@ const _WARMUP_FRAMES := 30
 @onready var debug_labels_toggle: CheckButton = $PauseMenu/CenterContainer/Panel/Margin/Columns/Settings/DebugLabelsToggle
 @onready var wet_weather_toggle: CheckButton = $PauseMenu/CenterContainer/Panel/Margin/Columns/Settings/WetWeatherToggle
 @onready var speed_blur_toggle: CheckButton = $PauseMenu/CenterContainer/Panel/Margin/Columns/Settings/SpeedBlurToggle
+@onready var grass_toggle: CheckButton = $PauseMenu/CenterContainer/Panel/Margin/Columns/Settings/GrassToggle
+@onready var grass_field: GrassFieldScript = $GrassField
 @onready var driving_assists_toggle: CheckButton = $PauseMenu/CenterContainer/Panel/Margin/Columns/Settings/DrivingAssistsToggle
 @onready var frame_tracer_toggle: CheckButton = $PauseMenu/CenterContainer/Panel/Margin/Columns/Settings/FrameTracerToggle
 @onready var dump_frame_times_button: Button = $PauseMenu/CenterContainer/Panel/Margin/Columns/Settings/DumpFrameTimesButton
@@ -187,6 +190,11 @@ func _ready() -> void:
 	# off on a weak GPU, so it gets its own switch alongside the other effects.
 	speed_blur_toggle.button_pressed = speed_blur.enabled
 	speed_blur_toggle.toggled.connect(_on_speed_blur_toggled)
+
+	# Grass toggle: the blades are the costliest purely cosmetic layer, so they
+	# get a switch for slower GPUs.
+	grass_toggle.button_pressed = grass_field.enabled
+	grass_toggle.toggled.connect(grass_field.set_enabled)
 
 	# Driving-assists toggle: the "assists off" preset. Reflect the car's starting
 	# state, then let the player switch TCS/ABS/stability (and the countersteer
