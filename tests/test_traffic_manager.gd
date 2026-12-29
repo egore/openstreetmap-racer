@@ -148,3 +148,13 @@ func test_player_spawns_in_the_right_hand_lane_of_the_nearest_street() -> void:
 
 func test_no_road_graph_means_no_spawn_pose() -> void:
 	assert_bool(_make_manager().spawn_pose_near(Vector3.ZERO).is_empty()).is_true()
+
+
+func test_spawned_cars_are_given_the_terrain_to_ride() -> void:
+	var car := _make_manager()._spawn_car()
+	assert_bool(car.ground_sampler.is_valid()).is_true()
+
+
+func test_without_a_loaded_world_the_terrain_height_is_unknown() -> void:
+	# NAN tells the car to fall back to its own route rather than to height 0.
+	assert_bool(is_nan(_make_manager()._terrain_height(0.0, 0.0))).is_true()

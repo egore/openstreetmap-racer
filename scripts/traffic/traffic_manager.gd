@@ -700,10 +700,20 @@ func _lane_offset_for(road: TrafficRoadNetwork.Road) -> float:
 ## Instance a new pooled traffic car and track it.
 func _spawn_car() -> TrafficCar:
 	var car: TrafficCar = TRAFFIC_CAR_SCENE.instantiate()
+	car.ground_sampler = _terrain_height
 	add_child(car)
 	_cars.append(car)
 	car.impacted.connect(_on_car_impacted.bind(car))
 	return car
+
+
+## Height of the terrain mesh the cars drive on at a world (x, z); NAN where the
+## world is flat or not loaded, so the car falls back to its own route.
+func _terrain_height(x: float, z: float) -> float:
+	var provider := _tile_manager.get_height_provider() if _tile_manager != null else null
+	if provider == null or not provider.is_ready():
+		return NAN
+	return provider.sample_mesh_height(x, z)
 
 
 ## A traffic car was hit. If the player is what hit it, tell the game how hard:
