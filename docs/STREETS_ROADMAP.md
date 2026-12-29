@@ -88,6 +88,26 @@ grass beside it.
 | Junction solve, worst tile | 6.2 ms (worker thread) |
 | Test suite | 697 passing, 0 failures |
 
+## v1.1 — rounded corners (ported from openclou's RoadLayout)
+
+- **Kerb radius.** Each arm retreats an extra `CORNER_RADIUS / tan(gap / 2)`
+  past the sharp corner (capped at `MAX_ROUNDING`), so the kerb can turn on a
+  radius. Before, a right-angle crossing cut every arm exactly at the sharp
+  corner and the intersection had square corners.
+- **One kerb line.** `Junction.corners` holds a quadratic Bézier per corner,
+  tangent to both road edges. The cap outline is threaded through those points
+  and `OSMJunctionBuilder` builds the kerb on them, so pavement and asphalt
+  share one edge. They used to be two different curves, which laid the pavement
+  up to a metre over the asphalt on oblique corners.
+- **Fitted trims.** `_fit_links` shrinks the trims at both ends of every stretch
+  of road to the budget `OSMWayBuilder` cuts ribbons by (`MAX_TRIM_FRACTION`),
+  and makes the caps meet where the ribbon would be too short to draw. Caps of
+  neighbouring junctions no longer overlap and z-fight, and ribbons end exactly
+  at the cap. In a 12×12 tile block, 18 of 364 links overlapped before; the
+  longer rounded trims alone would have made it 58; fitted, it is 0. Three
+  more junctions (4 of 487) now fall back to the convex hull, where the fit
+  leaves an acute fork less road than its corner needs.
+
 ## v2 — deferred, in rough priority order
 
 ### 1. Roundabouts
@@ -138,7 +158,7 @@ A cap must pair each arm's RIGHT edge with the NEXT arm's LEFT edge. The
 opposite pairing connects each arm to the far side of the junction and produces
 a self-intersecting star that will not triangulate at all — the intersection
 renders as a hole rather than as anything visibly wrong, so it's easy to
-misdiagnose. `_corner_distance` must use the *same* pairing as `_build_cap`.
+misdiagnose. `_corner_distance` must use the *same* pairing as `_fillet`.
 
 **Test `raw_cap`, not `cap`.** The convex-hull repair that rescues acute forks
 will also quietly paper over a broken corner calculation. Assertions on cap

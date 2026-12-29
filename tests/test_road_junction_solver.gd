@@ -337,59 +337,88 @@ func test_cap_reaches_each_arm_mouth() -> void:
 			.is_true()
 
 
-func test_cap_is_convex_for_a_symmetric_crossing() -> void:
-	# A symmetric + crossing must produce a convex cap; a concave result would
-	# mean a corner folded back into the intersection.
+func test_right_angle_crossing_leaves_room_for_the_kerb_radius() -> void:
+	# At a + crossing of 8 m roads the sharp corner is 4 m out along each arm.
+	# A kerb turning on CORNER_RADIUS touches both road edges radius / tan(45°)
+	# past that, so every mouth must sit at half-width + radius.
 	var d := _cross_data()
-	var solved := RoadJunctionSolver.solve_all(
-		d["ways"], d["nodes"], _is_road(), _width())
-	var j: RoadJunctionSolver.Junction = solved[0]
-	assert_bool(_is_convex(j.cap)) \
-		.override_failure_message("symmetric crossing cap must be convex") \
-		.is_true()
+	var j: RoadJunctionSolver.Junction = RoadJunctionSolver.solve_all(
+		d["ways"], d["nodes"], _is_road(), _width(8.0))[0]
+	for arm: RoadJunctionSolver.Arm in j.arms:
+		assert_float(arm.trim) \
+			.override_failure_message(
+				"trim %.3f, expected 4 m plus the corner radius" % arm.trim) \
+			.is_equal_approx(4.0 + RoadJunctionSolver.CORNER_RADIUS, 0.001)
 
 
-func test_cap_has_exactly_two_points_per_arm() -> void:
-	# REGRESSION: the cap used to insert a multi-point "fillet arc" between every
-	# pair of arms, which turned a 4-arm crossing into a 20-gon. Each arm should
-	# contribute only the two vertices it actually justifies — its left and right
-	# mouth corners — with consecutive arms joined by a straight chamfer.
-	#
-	# A SKEWED junction is used deliberately. Wherever two arms meet at a right
-	# angle their facing mouth corners coincide and are deduplicated, so both the
-	# + crossing and a square T collapse and the "two per arm" rule is invisible.
-	# Only an oblique fork keeps every chamfer at non-zero length.
+func test_right_angle_corners_are_rounded() -> void:
+	# REGRESSION: the trim used to stop exactly at the sharp corner, so both
+	# mouth corners landed on the same point and every crossing had square
+	# corners. Each corner must now be a curve that keeps clear of the sharp
+	# corner while never cutting into either road.
+	var d := _cross_data()
+	var j: RoadJunctionSolver.Junction = RoadJunctionSolver.solve_all(
+		d["ways"], d["nodes"], _is_road(), _width(8.0))[0]
+	assert_int(j.corners.size()).is_equal(4)
+	for corner: PackedVector3Array in j.corners:
+		assert_int(corner.size()) \
+			.override_failure_message("corner was not rounded") \
+			.is_greater(2)
+		var mid: Vector3 = corner[corner.size() / 2]
+		var sharp := Vector2(signf(mid.x) * 4.0, signf(mid.z) * 4.0)
+		assert_float(Vector2(mid.x, mid.z).distance_to(sharp)) \
+			.override_failure_message("kerb hugs the sharp corner") \
+			.is_greater(1.0)
+		for p: Vector3 in corner:
+			assert_float(minf(absf(p.x), absf(p.z))) \
+				.override_failure_message(
+					"kerb point (%.2f, %.2f) cuts into a road" % [p.x, p.z]) \
+				.is_greater_equal(4.0 - 0.001)
+
+
+func test_corner_leaves_each_mouth_along_the_road_edge() -> void:
+	# The kerb has to run straight out of the road's own kerb line, or the
+	# pavement kinks where the ribbon hands over to the junction. Checked on a
+	# skewed fork so no corner is a right angle.
 	var d := _skew_fork_data()
-	var solved := RoadJunctionSolver.solve_all(
-		d["ways"], d["nodes"], _is_road(), _width())
-	var j: RoadJunctionSolver.Junction = solved[0]
-	assert_int(j.raw_cap.size()) \
-		.override_failure_message(
-			"a %d-arm junction must yield a %d-gon, got %d points" % [
-				j.arms.size(), j.arms.size() * 2, j.raw_cap.size()]) \
-		.is_equal(j.arms.size() * 2)
+	var j: RoadJunctionSolver.Junction = RoadJunctionSolver.solve_all(
+		d["ways"], d["nodes"], _is_road(), _width())[0]
+	var count := j.arms.size()
+	for i: int in range(count):
+		var corner: PackedVector3Array = j.corners[i]
+		if corner.size() <= 2:
+			continue
+		var a: RoadJunctionSolver.Arm = j.arms[i]
+		var b: RoadJunctionSolver.Arm = j.arms[(i + 1) % count]
+		var leave := corner[1] - corner[0]
+		var arrive := corner[corner.size() - 1] - corner[corner.size() - 2]
+		var a_dir := a.dir_at(a.trim)
+		var b_dir := b.dir_at(b.trim)
+		assert_float(absf(Vector2(leave.x, leave.z).normalized().cross(
+				Vector2(a_dir.x, a_dir.z)))) \
+			.override_failure_message("corner %d leaves arm a at an angle" % i) \
+			.is_less(0.15)
+		assert_float(absf(Vector2(arrive.x, arrive.z).normalized().cross(
+				Vector2(b_dir.x, b_dir.z)))) \
+			.override_failure_message("corner %d meets arm b at an angle" % i) \
+			.is_less(0.15)
 
 
-func test_right_angle_crossing_collapses_to_a_square() -> void:
-	# The flip side of the rule above. At a clean + crossing adjacent arms are
-	# trimmed to the same distance and their facing mouth corners land on exactly
-	# the same point, so the chamfer between them has zero length. The cap really
-	# is a square there, and must be emitted as four points rather than four
-	# doubled ones — a repeated vertex makes a zero-area triangle that shades with
-	# a garbage normal.
-	#
-	# Note this pins the DEDUPLICATION, not the fillet removal: a right-angle
-	# crossing is the one case where the old arc collapsed too, so this test
-	# passes either way. The two tests either side of it are what catch the disc.
-	var d := _cross_data()
-	var solved := RoadJunctionSolver.solve_all(
-		d["ways"], d["nodes"], _is_road(), _width())
-	var j: RoadJunctionSolver.Junction = solved[0]
-	assert_int(j.raw_cap.size()) \
-		.override_failure_message(
-			"a right-angle crossing must cap as a square, got %d points" % \
-				j.raw_cap.size()) \
-		.is_equal(4)
+func test_cap_is_the_mouths_joined_by_the_kerb_lines() -> void:
+	# The cap outline must be exactly the arm mouths threaded through the kerb
+	# corners, nothing more. Anything else would put the asphalt edge somewhere
+	# the kerb is not.
+	var d := _skew_fork_data()
+	var j: RoadJunctionSolver.Junction = RoadJunctionSolver.solve_all(
+		d["ways"], d["nodes"], _is_road(), _width())[0]
+	var expected := PackedVector3Array()
+	for corner: PackedVector3Array in j.corners:
+		expected.append_array(corner)
+	assert_int(j.raw_cap.size()).is_equal(expected.size())
+	for p: Vector3 in j.raw_cap:
+		assert_bool(expected.has(p)) \
+			.override_failure_message("cap point is on no kerb line") \
+			.is_true()
 
 
 func test_t_junction_cap_does_not_cross_the_open_side() -> void:
@@ -446,6 +475,64 @@ func test_cap_scales_with_road_width() -> void:
 	assert_float(_polygon_area(wide_j.cap)) \
 		.override_failure_message("a wider junction must have a bigger cap") \
 		.is_greater(_polygon_area(narrow_j.cap))
+
+
+# ─── Fitting caps to the road between them ──────────────────────────────────
+
+## Two + crossings `gap` metres apart, joined by way 1 along the X axis.
+func _twin_crossings(gap: float) -> Dictionary:
+	var nodes := {
+		1: _node(1, -50, 0), 2: _node(2, 0, 0), 3: _node(3, gap, 0),
+		4: _node(4, gap + 50, 0),
+		5: _node(5, 0, -50), 6: _node(6, 0, 50),
+		7: _node(7, gap, -50), 8: _node(8, gap, 50),
+	}
+	var ways: Array = [
+		_way(1, [1, 2, 3, 4]),
+		_way(2, [5, 2, 6]),
+		_way(3, [7, 3, 8]),
+	]
+	return RoadJunctionSolver.solve_all(ways, nodes, _is_road(), _width())
+
+
+func test_close_junctions_share_the_road_between_them() -> void:
+	# REGRESSION: each junction claimed the road its corners wanted without
+	# knowing about the other, so close junctions drew their caps over the same
+	# stretch at the same height and z-fought. 12 m apart, each would take 8 m.
+	var solved := _twin_crossings(12.0)
+	var a: RoadJunctionSolver.Junction = solved[2]
+	var b: RoadJunctionSolver.Junction = solved[3]
+	var used := a.trim_for(1, true) + b.trim_for(1, false)
+	assert_float(used) \
+		.override_failure_message("the caps take %.2f m of a 12 m road" % used) \
+		.is_equal_approx(12.0 * RoadJunctionSolver.MAX_TRIM_FRACTION, 0.001)
+	# Only the arms along the connector give way; the others keep their room.
+	assert_float(a.trim_for(2, true)).is_equal_approx(
+		4.0 + RoadJunctionSolver.CORNER_RADIUS, 0.001)
+
+
+func test_junctions_too_close_for_a_road_meet_each_other() -> void:
+	# What the budget would leave between these two is shorter than
+	# MIN_SPAN_LENGTH, so OSMWayBuilder draws no road there. The caps must then
+	# reach each other, or a hole opens between them.
+	var solved := _twin_crossings(4.0)
+	var a: RoadJunctionSolver.Junction = solved[2]
+	var b: RoadJunctionSolver.Junction = solved[3]
+	assert_float(a.trim_for(1, true) + b.trim_for(1, false)) \
+		.is_equal_approx(4.0, 0.001)
+
+
+func test_cap_does_not_reach_past_a_short_dead_end() -> void:
+	# A 3 m stub ending in nothing: the cap must not reach past its end, and
+	# what is left is too short to draw, so the cap covers all of it.
+	var nodes := {
+		0: _node(0, 0, 0), 1: _node(1, 50, 0), 2: _node(2, -50, 0),
+		3: _node(3, 0, 3),
+	}
+	var ways: Array = [_way(1, [2, 0, 1]), _way(2, [0, 3])]
+	var j: RoadJunctionSolver.Junction = RoadJunctionSolver.solve_all(
+		ways, nodes, _is_road(), _width())[0]
+	assert_float(j.trim_for(2, true)).is_equal_approx(3.0, 0.001)
 
 
 # ─── Determinism (streaming correctness) ─────────────────────────────────────
@@ -532,27 +619,6 @@ func _point_in_polygon(p: Vector3, poly: PackedVector3Array) -> bool:
 			inside = not inside
 		j = i
 	return inside
-
-
-## True when every turn of the polygon has the same sign (convex, XZ plane).
-func _is_convex(poly: PackedVector3Array) -> bool:
-	var n := poly.size()
-	if n < 3:
-		return false
-	var sign_seen := 0
-	for i: int in range(n):
-		var a: Vector3 = poly[i]
-		var b: Vector3 = poly[(i + 1) % n]
-		var c: Vector3 = poly[(i + 2) % n]
-		var cross := (b.x - a.x) * (c.z - b.z) - (b.z - a.z) * (c.x - b.x)
-		if absf(cross) < 0.0001:
-			continue
-		var s := 1 if cross > 0.0 else -1
-		if sign_seen == 0:
-			sign_seen = s
-		elif s != sign_seen:
-			return false
-	return true
 
 
 ## Absolute area of an XZ polygon (shoelace).
@@ -770,9 +836,12 @@ func test_cap_mouth_edge_is_square_to_the_road_at_the_mouth() -> void:
 	if arm == null:
 		return
 
-	# raw_cap emits two points per arm in arm order: left mouth then right.
-	var left: Vector3 = j.raw_cap[index * 2]
-	var right: Vector3 = j.raw_cap[index * 2 + 1]
+	# The corner before this arm ends on its left mouth corner; the one after it
+	# starts on its right.
+	var before: PackedVector3Array = j.corners[
+		(index - 1 + j.arms.size()) % j.arms.size()]
+	var left: Vector3 = before[before.size() - 1]
+	var right: Vector3 = j.corners[index][0]
 	var edge := Vector2(right.x - left.x, right.z - left.z)
 	assert_float(edge.length()) \
 		.override_failure_message("mouth edge collapsed to a point") \
@@ -797,8 +866,7 @@ func test_cap_mouth_edge_is_square_to_the_road_at_the_mouth() -> void:
 
 func test_straight_arms_are_unchanged_by_the_polyline_walk() -> void:
 	# The polyline walk must be a no-op on a straight road: the classic + is the
-	# case everything else is tuned against, so it has to give the same square
-	# cap it always did.
+	# case everything else is tuned against.
 	var d := _cross_data()
 	var j: RoadJunctionSolver.Junction = RoadJunctionSolver.solve_all(
 		d["ways"], d["nodes"], _is_road(), _width())[0]
@@ -812,9 +880,6 @@ func test_straight_arms_are_unchanged_by_the_polyline_walk() -> void:
 			.override_failure_message(
 				"a straight arm must walk exactly along its own ray") \
 			.is_less(0.001)
-	assert_int(j.raw_cap.size()) \
-		.override_failure_message("a straight + must still cap as a square") \
-		.is_equal(4)
 
 
 func test_arm_without_a_polyline_falls_back_to_the_straight_ray() -> void:

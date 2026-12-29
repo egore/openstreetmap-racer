@@ -30,10 +30,11 @@ extends RefCounted
 ##   3. Each arm's trim distance is how far along it we must travel so its
 ##      section clears every corner it participates in. That is the max over its
 ##      two neighbouring corners, plus a small setback so the cap has some depth.
-##   4. The cap polygon walks the arms in bearing order emitting, per arm, its
-##      two trimmed edge points (left then right), joined to the next arm by a
-##      straight chamfer. The cap is a simple 2n-gon threaded through the arm
-##      mouths — every vertex is one an actual road put there.
+##   4. Each arm retreats a little further so the kerb can turn the corner on a
+##      radius (CORNER_RADIUS) instead of at a point.
+##   5. The cap polygon walks the arms in bearing order emitting, per arm, its
+##      two trimmed edge points (left then right), joined to the next arm by
+##      the rounded kerb line: a curve tangent to both roads' edges.
 ##
 ## Everything here is PURE: it takes plain node/way data and returns plain
 ## structs. No SurfaceTool, no scene tree, no HeightProvider — so the geometry
@@ -191,6 +192,11 @@ class Junction extends RefCounted:
 	## would pass even with the corner maths wrong, because the repair would
 	## quietly paper over it.
 	var raw_cap: PackedVector3Array = PackedVector3Array()
+	## The kerb line round each corner: corners[i] runs from arms[i]'s RIGHT
+	## mouth corner to arms[i + 1]'s LEFT one, endpoints included. The cap
+	## outline is threaded through these same points, so a kerb built on them
+	## meets the asphalt exactly.
+	var corners: Array[PackedVector3Array] = []
 	## Highway class of the widest arm — the cap renders as this class so a
 	## junction between a primary and a residential looks like primary asphalt.
 	var dominant_type: String = ""
@@ -201,10 +207,14 @@ class Junction extends RefCounted:
 	## no arm here. When a way both enters and leaves (it passes THROUGH the
 	## junction) the caller must disambiguate with at_way_start.
 	func trim_for(way_id: int, at_way_start: bool) -> float:
+		var arm := arm_for(way_id, at_way_start)
+		return arm.trim if arm != null else 0.0
+
+	func arm_for(way_id: int, at_way_start: bool) -> Arm:
 		for arm: Arm in arms:
 			if arm.way_id == way_id and arm.at_way_start == at_way_start:
-				return arm.trim
-		return 0.0
+				return arm
+		return null
 
 
 ## Minimum number of arms for a node to count as an intersection. Two arms is
@@ -231,22 +241,47 @@ const MAX_TRIM := 14.0
 ## if mouths ever land inside the cap. Metres.
 const TRIM_SETBACK := 0.0
 
-## Number of points used to draw each corner between adjacent arms.
+## The most of a stretch of road between two junctions that their trims may
+## consume, as a fraction. A short connector between two close junctions can be
+## asked to give up more than it has; honouring that literally deletes the road
+## (or leaves an unusable sliver), which reads as the street failing to connect.
+## OSMWayBuilder cuts ribbons by the same rule, see _fit_links.
+const MAX_TRIM_FRACTION := 0.6
+
+## Shortest span (metres) of ribbon worth drawing between two junctions.
 ##
-## The cap is now a straight-edged polygon, so this is 0: each arm contributes
-## exactly two vertices (its left and right mouth corners) and consecutive arms
-## are joined by a single straight chamfer.
+## Junctions in OSM often sit a metre or two apart (a slip road joining beside a
+## crossing, a service entrance next to a side street). The stub of carriageway
+## between them would still emit a complete kerb run with start and end caps —
+## which appears as a detached slab of pavement floating beside the road — so
+## OSMWayBuilder drops it and the two caps are stretched to meet instead.
+const MIN_SPAN_LENGTH := 2.0
+
+## Kerb radius at the corners of an intersection, in metres.
 ##
-## It used to be 4, feeding a "fillet arc" that was not a corner round-off at all
-## but an arc swept about the junction CENTRE at the mouth radius — in other
-## words a disc. Every cap was a circle of asphalt bulging into the verge on any
-## side without a road, which is what read in-game as a black puddle beside
-## T-junctions. Across 1406 real junctions that made caps 4.7x the ideal
-## carriageway box; the straight polygon is 1.7x.
-##
-## OSMJunctionBuilder still reads this to decide how finely to tessellate its
-## kerb corners, which ARE genuinely curved, so it clamps to a sane minimum.
-const FILLET_SEGMENTS := 0
+## Each arm is pulled back far enough past the sharp corner for the kerb to turn
+## on this radius: radius / tan(gap / 2) along each arm, where `gap` is the angle
+## between the two arms. Without it a right-angle crossing cut every arm exactly
+## at the sharp corner, both mouth corners landed on the same point and the
+## intersection had square corners.
+const CORNER_RADIUS := 4.0
+
+## Cap on the extra pull-back the rounding asks for. An acute corner needs a lot
+## of road to turn on a given radius; past this it gets a tighter turn instead of
+## eating the street.
+const MAX_ROUNDING := 8.0
+
+## Two neighbouring arms this close to opposite have no corner between them:
+## the kerb just runs straight across.
+const STRAIGHT_GAP := PI - 0.001
+
+## Angle of turn and distance per fillet sample, and the sample bounds per
+## corner. The distance matters on obtuse corners, which barely turn but can
+## sweep a long way and show their facets.
+const FILLET_STEP := deg_to_rad(12.0)
+const FILLET_SPACING := 1.5
+const MIN_FILLET_STEPS := 3
+const MAX_FILLET_STEPS := 12
 
 ## Two arms whose bearings differ by less than this (radians) are treated as the
 ## same direction — a way doubling back on itself, or duplicate geometry. The
@@ -341,7 +376,76 @@ static func solve_all(
 		var junction := _solve_one(nid, arms_by_node[nid], nodes[nid].local_pos)
 		if junction != null:
 			out[nid] = junction
+
+	for way: OSMParser.OSMWay in ways:
+		if is_road_fn.call(way):
+			_fit_links(way, nodes, out)
+	for nid: int in out:
+		_shape(out[nid])
 	return out
+
+
+## Make the trims of the two junctions at either end of each stretch of a way
+## fit the road between them.
+##
+## Each junction asks for as much road as its own corners need, without knowing
+## how far away the next junction is. Two junctions closer together than their
+## combined trims would otherwise both draw their caps over the same stretch, at
+## the same height, and z-fight.
+##
+## The budget is the one OSMWayBuilder applies to the ribbon (MAX_TRIM_FRACTION
+## of the stretch), so the ribbon is cut exactly where the caps end. Where what
+## that leaves would be too short to draw (MIN_SPAN_LENGTH), the ribbon is
+## dropped and the two caps are stretched to meet each other instead of leaving
+## a hole between them. A way's end that is not a junction counts as a junction
+## asking for nothing, which keeps a cap from reaching past a short dead end.
+##
+## Every stretch is fitted independently from the way's own geometry, so the
+## answer does not depend on the order ways are visited in.
+static func _fit_links(
+		way: OSMParser.OSMWay, nodes: Dictionary, junctions: Dictionary) -> void:
+	var along := 0.0
+	var prev := Vector3.ZERO
+	var have_prev := false
+	var from_arm: Arm = null
+	var from_at := 0.0
+	for nid: int in way.node_ids:
+		if not nodes.has(nid):
+			continue
+		var pos: Vector3 = nodes[nid].local_pos
+		if have_prev:
+			along += Vector2(pos.x - prev.x, pos.z - prev.z).length()
+		prev = pos
+		var first := not have_prev
+		have_prev = true
+		var junction: Junction = junctions.get(nid, null)
+		if junction == null:
+			continue
+		var to_arm := junction.arm_for(way.id, false)
+		if not first:
+			_fit_link(from_arm, to_arm, along - from_at)
+		from_arm = junction.arm_for(way.id, true)
+		from_at = along
+	if have_prev and from_arm != null:
+		_fit_link(from_arm, null, along - from_at)
+
+
+static func _fit_link(a: Arm, b: Arm, length: float) -> void:
+	var a_trim := a.trim if a != null else 0.0
+	var b_trim := b.trim if b != null else 0.0
+	var requested := a_trim + b_trim
+	if requested <= 0.0 or length <= 0.0:
+		return
+	var target := minf(requested, length * MAX_TRIM_FRACTION)
+	if length - target <= MIN_SPAN_LENGTH:
+		target = length
+	if is_equal_approx(target, requested):
+		return
+	var scale := target / requested
+	if a != null:
+		a.trim = a_trim * scale
+	if b != null:
+		b.trim = b_trim * scale
 
 
 ## Every arm a single way contributes. A way contributes an arm wherever it
@@ -466,8 +570,9 @@ static func _make_arm(
 	return arm
 
 
-## Solve one junction: order the arms, compute trims, build the cap polygon.
-## Returns null when the junction is degenerate (too few usable arms).
+## Solve one junction: order the arms and compute the trims its corners ask for.
+## Returns null when the junction is degenerate (too few usable arms). The cap
+## is built later by _shape, once the trims have been fitted to the roads.
 static func _solve_one(node_id: int, arms_in: Array, center: Vector3) -> Junction:
 	var arms: Array[Arm] = []
 	for a: Arm in arms_in:
@@ -495,7 +600,7 @@ static func _solve_one(node_id: int, arms_in: Array, center: Vector3) -> Junctio
 	for i: int in range(count):
 		var a: Arm = arms[i]
 		var b: Arm = arms[(i + 1) % count]
-		corner_dist[i] = _corner_distance(a, b, center)
+		corner_dist[i] = _corner_distance(a, b, center) + _rounding(a, b)
 
 	# Each arm is trimmed past BOTH the corners it touches, plus a setback so the
 	# cap has depth. Corner i-1 is on the arm's right, corner i on its left.
@@ -509,13 +614,23 @@ static func _solve_one(node_id: int, arms_in: Array, center: Vector3) -> Junctio
 	junction.node_id = node_id
 	junction.center = center
 	junction.arms = arms
-	junction.raw_cap = _build_cap_walk(arms, center)
-	junction.cap = _ensure_simple(junction.raw_cap, center)
 	for arm: Arm in arms:
 		if arm.half_width > junction.max_half_width:
 			junction.max_half_width = arm.half_width
 			junction.dominant_type = arm.highway_type
 	return junction
+
+
+## Build the kerb corners and the cap outline from the junction's final trims.
+static func _shape(junction: Junction) -> void:
+	var arms := junction.arms
+	var count := arms.size()
+	junction.corners.clear()
+	for i: int in range(count):
+		junction.corners.append(
+			_fillet(arms[i], arms[(i + 1) % count], junction.center))
+	junction.raw_cap = _build_cap_walk(junction.corners)
+	junction.cap = _ensure_simple(junction.raw_cap, junction.center)
 
 
 ## Remove arms pointing in essentially the same direction as their neighbour,
@@ -655,52 +770,104 @@ static func _ray_intersect_xz(
 ## polygon area in the XZ plane — the same winding the road ribbons use for their
 ## up-facing quads (see OSMWayBuilder._emit_road_ribbon).
 ##
-## Walking in that order, each arm contributes exactly TWO points — its mouth's
-## LEFT edge then its RIGHT edge — and consecutive arms are joined by the
-## straight edge from one arm's RIGHT corner to the next arm's LEFT corner. The
-## cap is therefore a simple 2n-gon threaded through the arm mouths: no more
-## points than the roads themselves justify.
+## Walking in that order, each arm contributes its mouth's LEFT edge then its
+## RIGHT edge, and consecutive arms are joined by the kerb line round the corner
+## from one arm's RIGHT corner to the next arm's LEFT corner (see _fillet).
 ##
 ## Getting this pairing the wrong way round does not merely mirror the shape: it
 ## connects each arm to the far side of the junction, producing a self-
 ## intersecting star that will not triangulate at all.
 ##
-## Earlier versions inserted a "fillet arc" between consecutive arms. It was not
-## a corner round-off: it swept about the junction CENTRE at the mouth radius, so
-## the cap came out as a disc that bulged into the verge wherever no road left
-## the node — the black puddle beside every T-junction. Straight chamfers are
-## both correct and cheaper.
-static func _build_cap_walk(arms: Array[Arm], center: Vector3) -> PackedVector3Array:
+## A much older version inserted an arc swept about the junction CENTRE between
+## arms, which made every cap a disc bulging onto the verge wherever no road left
+## the node — the black puddle beside every T-junction. The fillets here are
+## tangent to the two road edges instead, so they stay inside the corner the
+## roads' edges already enclose.
+static func _build_cap_walk(corners: Array[PackedVector3Array]) -> PackedVector3Array:
 	var walk := PackedVector3Array()
-	var count := arms.size()
+	var count := corners.size()
 	if count < MIN_ARMS:
 		return walk
 
 	for i: int in range(count):
-		var arm: Arm = arms[i]
-		var mouth := arm.point_at(center, arm.trim)
-		# Square to the arm's direction AT THE MOUTH, not at the junction node.
-		# On a way that bends inside its own trim these differ, and the ribbon's
-		# end cap follows the mouth segment (OSMWayBuilder._miter_offset), so
-		# using the node direction here cuts the cap at a different angle from
-		# the ribbon it must meet — a visible wedge of ground at the join.
-		var lat := arm.lateral_at(arm.trim) * arm.half_width
-		walk.append(Vector3(mouth.x - lat.x, center.y, mouth.z - lat.z))
-		walk.append(Vector3(mouth.x + lat.x, center.y, mouth.z + lat.z))
+		var before: PackedVector3Array = corners[(i - 1 + count) % count]
+		var corner: PackedVector3Array = corners[i]
+		walk.append(before[before.size() - 1])
+		for k: int in range(corner.size() - 1):
+			walk.append(corner[k])
 	return _drop_coincident(walk)
+
+
+## The extra distance both arms of a corner retreat so the kerb can turn on
+## CORNER_RADIUS. A circle of radius r tangent to two lines meeting at angle
+## `gap` touches them r / tan(gap / 2) from where they cross.
+static func _rounding(a: Arm, b: Arm) -> float:
+	var gap := fposmod(b.bearing - a.bearing, TAU)
+	if gap >= STRAIGHT_GAP or gap <= 0.0:
+		return 0.0
+	return minf(CORNER_RADIUS / tan(gap * 0.5), MAX_ROUNDING)
+
+
+## The kerb line round the corner between arm `a` and the next arm `b`, from
+## a's RIGHT mouth corner to b's LEFT one.
+##
+## A quadratic Bézier whose control point is where the two road edges would
+## meet, so it leaves each mouth along that road's edge and the pavement runs
+## into the corner without a kink. Where that is meaningless — roads (nearly)
+## opposite each other, or edges that only meet far away because the roads
+## barely turn — the kerb is a straight line instead.
+static func _fillet(a: Arm, b: Arm, center: Vector3) -> PackedVector3Array:
+	var a_mouth := a.point_at(center, a.trim)
+	var b_mouth := b.point_at(center, b.trim)
+	# Square to each arm's direction AT THE MOUTH, not at the junction node. On
+	# a way that bends inside its own trim these differ, and the ribbon's end
+	# cap follows the mouth segment (OSMWayBuilder._miter_offset), so using the
+	# node direction cuts the cap at a different angle from the ribbon it must
+	# meet — a visible wedge of ground at the join.
+	var start := a_mouth + a.lateral_at(a.trim) * a.half_width
+	var finish := b_mouth - b.lateral_at(b.trim) * b.half_width
+	start.y = center.y
+	finish.y = center.y
+	var straight := PackedVector3Array([start, finish])
+
+	var gap := fposmod(b.bearing - a.bearing, TAU)
+	if absf(gap - PI) < PI - STRAIGHT_GAP:
+		return straight
+	var a_back := a.dir_at(a.trim)
+	var b_back := b.dir_at(b.trim)
+	var toward_a := Vector2(-a_back.x, -a_back.z)
+	var toward_b := Vector2(-b_back.x, -b_back.z)
+	var cross := toward_a.cross(toward_b)
+	if absf(cross) < 0.0001:
+		return straight
+	var diff := Vector2(finish.x - start.x, finish.z - start.z)
+	var along_a := diff.cross(toward_b) / cross
+	var along_b := diff.cross(toward_a) / cross
+	if along_a <= 0.0 or along_b <= 0.0:
+		return straight
+	var chord := diff.length()
+	if along_a > chord * 1.5 or along_b > chord * 1.5:
+		return straight
+
+	var corner := Vector2(start.x, start.z) + toward_a * along_a
+	var control := Vector3(corner.x, center.y, corner.y)
+	var steps := clampi(
+		maxi(ceili(absf(PI - gap) / FILLET_STEP), ceili(chord / FILLET_SPACING)),
+		MIN_FILLET_STEPS, MAX_FILLET_STEPS)
+	var points := PackedVector3Array()
+	for s: int in range(steps + 1):
+		var t := float(s) / float(steps)
+		var u := 1.0 - t
+		points.append(start * (u * u) + control * (2.0 * u * t) + finish * (t * t))
+	return points
 
 
 ## Drop points that repeat their predecessor (cyclically).
 ##
-## With straight chamfers a chamfer can legitimately have ZERO length: at a clean
-## right-angle crossing, adjacent arms are trimmed to the same distance and their
-## facing mouth corners land on exactly the same spot. That is the correct
-## geometry — the cap really is a square there — but emitting the point twice
-## makes a zero-area triangle, which the triangulator may reject and which shades
-## with a garbage normal if it doesn't.
-##
-## The old fillet arc always inserted points between the two, so this case never
-## arose and the cap could not express a square corner without a wobble in it.
+## A corner can legitimately have ZERO length, when the trims had to be shrunk to
+## fit a short road and two facing mouth corners land on the same spot. Emitting
+## the point twice makes a zero-area triangle, which the triangulator may reject
+## and which shades with a garbage normal if it doesn't.
 static func _drop_coincident(poly: PackedVector3Array) -> PackedVector3Array:
 	var out := PackedVector3Array()
 	var n := poly.size()

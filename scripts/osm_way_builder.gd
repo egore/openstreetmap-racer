@@ -30,6 +30,7 @@ const CLIP_MARGIN := 3.0
 # available to the waterway/railway code below and to existing tests.
 const RoadProfileScript := preload("res://scripts/road_profile.gd")
 const RoadNetworkContextScript := preload("res://scripts/road_network_context.gd")
+const RoadJunctionSolverScript := preload("res://scripts/road_junction_solver.gd")
 
 ## The solved intersection layout for the tile being built. Set by the tile
 ## manager before dispatching this tile's way builds; when null, roads are built
@@ -47,23 +48,11 @@ const SIDEWALK_HEIGHT := RoadProfileScript.SIDEWALK_HEIGHT
 const SIDEWALK_COLOR := RoadProfileScript.SIDEWALK_COLOR
 const SIDEWALK_BASE_Y := 0.0
 
-## The most of a road's own length that junction trimming may consume, as a
-## fraction. A short connector between two close junctions can be asked to give
-## up more than it has; honouring that literally deletes the road (or leaves an
-## unusable sliver), which reads as the street failing to connect. Capping the
-## total trim keeps a visible ribbon on every way — the intersection caps simply
-## overlap it a little, which is invisible because they are opaque and painted
-## above the road surface.
-const MAX_TRIM_FRACTION := 0.6
-
-## Shortest span (metres) worth emitting between two junctions.
-##
-## Junctions in OSM often sit a metre or two apart (a slip road joining beside a
-## crossing, a service entrance next to a side street). The stub of carriageway
-## between them is invisible once the two intersection caps are drawn, but it
-## still emits a complete kerb run with start and end caps — which appears as a
-## detached slab of pavement floating beside the road.
-const MIN_SPAN_LENGTH := 2.0
+## The trim budget and shortest drawable span are shared with the junction
+## solver, which fits its caps to the same rule so a ribbon ends exactly where
+## the cap begins (see RoadJunctionSolver._fit_links).
+const MAX_TRIM_FRACTION := RoadJunctionSolverScript.MAX_TRIM_FRACTION
+const MIN_SPAN_LENGTH := RoadJunctionSolverScript.MIN_SPAN_LENGTH
 
 func build_road(way: OSMParser.OSMWay, osm_data: OSMParser.OSMData) -> MeshInstance3D:
 	var points := PolygonUtils.way_to_points(way.node_ids, osm_data.nodes)

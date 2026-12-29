@@ -448,6 +448,53 @@ func test_kerb_corners_are_built_when_arms_have_sidewalks() -> void:
 		.is_greater(bare_surfaces)
 
 
+func test_kerb_corners_sit_on_the_edge_of_the_cap() -> void:
+	# REGRESSION: the kerb corner used to be a curve of its own while the cap
+	# joined the same two mouth corners with a straight line, so on any oblique
+	# corner the pavement lay over the asphalt. The kerb must now follow the
+	# cap's own outline: no pavement vertex may sit inside the intersection.
+	var data := OSMParser.OSMData.new()
+	data.nodes = {
+		1: _node(1, -60.0, 0.0), 2: _node(2, 0.0, 0.0), 3: _node(3, 60.0, 0.0),
+		4: _node(4, -30.0, -52.0), 5: _node(5, 30.0, 52.0),
+	}
+	var tags := {"highway": "residential", "sidewalk": "both"}
+	data.ways = {1: _way(1, [1, 2, 3], tags), 2: _way(2, [4, 2, 5], tags)}
+	var ways: Array = [data.ways[1], data.ways[2]]
+	var net := RoadNetworkContext.build(ways, ways, data.nodes, [])
+	var junction: RoadJunctionSolver.Junction = net.owned_junctions()[0]
+	var lookup := {
+		1: {"left": true, "right": true},
+		2: {"left": true, "right": true},
+	}
+	var mi := OSMJunctionBuilder.new().build_junction(junction, lookup)
+	assert_object(mi).is_not_null()
+	if mi == null:
+		return
+	var mdt := MeshDataTool.new()
+	var ok := mdt.create_from_surface(mi.mesh, mi.mesh.get_surface_count() - 1)
+	mi.free()
+	assert_int(ok).is_equal(OK)
+
+	var cap := PackedVector2Array()
+	for p: Vector3 in junction.cap:
+		cap.append(Vector2(p.x, p.z))
+	for vi: int in range(mdt.get_vertex_count()):
+		var v := mdt.get_vertex(vi)
+		var flat := Vector2(v.x, v.z)
+		if not Geometry2D.is_point_in_polygon(flat, cap):
+			continue
+		var gap := INF
+		for k: int in range(cap.size()):
+			var edge_point := Geometry2D.get_closest_point_to_segment(
+				flat, cap[k], cap[(k + 1) % cap.size()])
+			gap = minf(gap, flat.distance_to(edge_point))
+		assert_float(gap) \
+			.override_failure_message(
+				"pavement reaches %.2f m into the intersection" % gap) \
+			.is_less(0.02)
+
+
 func test_no_kerb_corners_when_roads_have_no_sidewalks() -> void:
 	# Strictly OSM-driven: no sidewalk tags means no kerbs, not assumed ones.
 	var fx := _crossing()

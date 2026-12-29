@@ -111,15 +111,6 @@ const STOP_BAR_INSET := 0.5
 ## meets an arm. This is the dropped-kerb / wheelchair ramp.
 const KERB_RAMP_RUN := 1.2
 
-## Points used to tessellate each Bezier kerb corner.
-##
-## The kerb corner is genuinely curved (a real kerb turns on a radius), unlike
-## the asphalt cap beneath it, which is a straight-edged polygon. This used to
-## borrow the solver's FILLET_SEGMENTS; that constant is now 0 because the cap
-## has no arcs at all, so reusing it would silently flatten every kerb corner
-## into a single straight chord.
-const KERB_CORNER_SEGMENTS := 4
-
 ## Terrain sampling. Set by the tile manager exactly as on OSMWayBuilder, so the
 ## junction drapes onto the same surface the ribbons do.
 var height_provider: HeightProvider = null
@@ -464,7 +455,7 @@ func _emit_kerb_corners(
 			continue
 		if not _arm_side_has_kerb(b, sidewalk_lookup, false):
 			continue
-		if _emit_one_corner(st, junction, a, b):
+		if _emit_one_corner(st, junction, junction.corners[i]):
 			emitted = true
 	return emitted
 
@@ -490,35 +481,18 @@ func _arm_side_has_kerb(
 ## Build the pavement wedge for a single corner between two arms.
 func _emit_one_corner(
 		st: SurfaceTool, junction: RoadJunctionSolverScript.Junction,
-		a: RoadJunctionSolverScript.Arm, b: RoadJunctionSolverScript.Arm) -> bool:
+		inner_pts: PackedVector3Array) -> bool:
 	var centre := junction.center
 
-	# Inner edge of the corner = the cap boundary between the two arm mouths,
-	# i.e. arm a's RIGHT edge round to arm b's LEFT edge.
-	# Mouth position AND direction both come from the arm's real centreline, so
-	# the kerb corner starts exactly where the ribbon's kerb run stopped. Using
-	# the junction-node direction instead leaves the corner offset sideways from
-	# the pavement it is supposed to continue.
-	var a_mouth := a.point_at(centre, a.trim)
-	var b_mouth := b.point_at(centre, b.trim)
-	var a_dir := a.dir_at(a.trim)
-	var b_dir := b.dir_at(b.trim)
-	var a_inner := a_mouth + a.lateral_at(a.trim) * a.half_width   # a's right edge
-	var b_inner := b_mouth - b.lateral_at(b.trim) * b.half_width   # b's left edge
-
-	# Turn the corner along the KERB LINES of the two arms rather than along a
-	# circle about the junction centre.
-	#
-	# A centre-arc looks wrong for the same reason it is easy to reach for: the
-	# two kerb ends are roughly equidistant from the node, so an arc joins them
-	# — but it bulges out into the middle of the intersection instead of hugging
-	# the corner, which reads as a curved sliver of pavement floating in the
-	# junction. A real kerb runs straight along each road and turns only at the
-	# corner itself, so the curve must be tangent to both kerb lines: a quadratic
-	# Bezier whose control point is where those two lines actually meet.
-	var corner := _kerb_lines_meet(a_inner, a_dir, b_inner, b_dir)
-	var inner_pts := _bezier_arc(a_inner, corner, b_inner, KERB_CORNER_SEGMENTS)
+	# The inner edge is the solver's own kerb line, from arm a's RIGHT mouth
+	# corner round to arm b's LEFT one. The cap outline runs through exactly
+	# these points, so the kerb sits on the asphalt's edge rather than on a
+	# second curve of its own that would overlap the road or leave ground bare.
 	if inner_pts.size() < 2:
+		return false
+	var first := inner_pts[0]
+	var last := inner_pts[inner_pts.size() - 1]
+	if Vector2(first.x - last.x, first.z - last.z).length() < 0.01:
 		return false
 
 	# The outer edge is the inner curve pushed away from the carriageway. The
@@ -564,52 +538,6 @@ func _ramp_height(i: int, n: int, full_height: float) -> float:
 	return full_height * (float(edge_dist) / float(ramp))
 
 
-## Where the two arms' kerb lines would meet if extended past the junction.
-##
-## Each kerb line runs along its arm's direction through that arm's mouth edge.
-## Their intersection is the sharp corner the pavement turns at, and so the
-## control point for the rounded fillet. Near-parallel arms have no usable
-## intersection; the midpoint is then a safe stand-in (the fillet degenerates to
-## a gentle curve, which is correct for two roads meeting head-on).
-func _kerb_lines_meet(
-		a_point: Vector3, a_dir: Vector3,
-		b_point: Vector3, b_dir: Vector3) -> Vector3:
-	var denom := a_dir.x * b_dir.z - a_dir.z * b_dir.x
-	if absf(denom) < 0.0001:
-		return a_point.lerp(b_point, 0.5)
-	var dx := b_point.x - a_point.x
-	var dz := b_point.z - a_point.z
-	var t := (dx * b_dir.z - dz * b_dir.x) / denom
-	# Clamp how far the corner may sit from the kerb ends. A very acute pair
-	# throws the intersection a long way out, which would balloon the fillet
-	# across the whole junction.
-	var span := Vector2(a_point.x - b_point.x, a_point.z - b_point.z).length()
-	t = clampf(t, -span * 2.0, span * 2.0)
-	return Vector3(a_point.x + a_dir.x * t, a_point.y, a_point.z + a_dir.z * t)
-
-
-## Quadratic Bezier from `from` to `to` bending toward `control`, inclusive of
-## both endpoints. Tangent to both kerb lines at the ends, which is what makes
-## the corner flow out of the straight pavement rather than kinking.
-func _bezier_arc(
-		from: Vector3, control: Vector3, to: Vector3,
-		segments: int) -> PackedVector3Array:
-	var out := PackedVector3Array()
-	var steps: int = maxi(segments, 1)
-	for s: int in range(steps + 1):
-		var t := float(s) / float(steps)
-		var inv := 1.0 - t
-		# B(t) = (1-t)^2 P0 + 2(1-t)t P1 + t^2 P2
-		var w0 := inv * inv
-		var w1 := 2.0 * inv * t
-		var w2 := t * t
-		out.append(Vector3(
-			from.x * w0 + control.x * w1 + to.x * w2,
-			from.y,
-			from.z * w0 + control.z * w1 + to.z * w2))
-	return out
-
-
 ## Offset a curve away from the carriageway by `depth`, using each point's own
 ## outward normal so the pavement keeps a constant width around the bend.
 ##
@@ -637,42 +565,6 @@ func _offset_curve_outward(
 			normal = -normal
 		out.append(Vector3(
 			p.x + normal.x * depth, p.y, p.z + normal.z * depth))
-	return out
-
-
-## Points along an arc from `from` to `to` about `centre`, inclusive of both
-## endpoints. Mirrors RoadJunctionSolver's fillet sweep so kerb corners stay
-## concentric with the cap corner they sit against.
-func _arc_between(
-		from: Vector3, to: Vector3, centre: Vector3,
-		segments: int) -> PackedVector3Array:
-	var out := PackedVector3Array()
-	var v0 := Vector3(from.x - centre.x, 0.0, from.z - centre.z)
-	var v1 := Vector3(to.x - centre.x, 0.0, to.z - centre.z)
-	var r0 := v0.length()
-	var r1 := v1.length()
-	if r0 < 0.001 or r1 < 0.001:
-		out.append(from)
-		out.append(to)
-		return out
-
-	var a0 := atan2(v0.z, v0.x)
-	var a1 := atan2(v1.z, v1.x)
-	var delta := fposmod(a1 - a0, TAU)
-	if delta > PI:
-		# Reflex sweep: the two arms are nearly coincident. A straight join is
-		# safer than an arc looping right around the junction.
-		out.append(from)
-		out.append(to)
-		return out
-
-	var steps: int = maxi(segments, 1)
-	for s: int in range(steps + 1):
-		var t := float(s) / float(steps)
-		var ang := a0 + delta * t
-		var rad: float = lerpf(r0, r1, t)
-		out.append(Vector3(
-			centre.x + cos(ang) * rad, centre.y, centre.z + sin(ang) * rad))
 	return out
 
 
