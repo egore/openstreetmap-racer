@@ -263,8 +263,11 @@ func _ground_y(x: float, z: float) -> float:
 func _add_structure(
 		parent: Node3D, decks: Array, plan: RoadElevationScript.Plan,
 		ground_fn: Callable, style: int) -> void:
-	var kind := BridgeStructureScript.KIND_BRIDGE if plan.is_bridge() \
-		else BridgeStructureScript.KIND_EMBANKMENT
+	var kind := BridgeStructureScript.KIND_EMBANKMENT
+	if plan.overhead:
+		kind = BridgeStructureScript.KIND_SKYWAY
+	elif plan.is_bridge():
+		kind = BridgeStructureScript.KIND_BRIDGE
 	var structure := BridgeStructureScript.build(decks, kind, ground_fn, style)
 	if structure != null:
 		parent.add_child(structure)

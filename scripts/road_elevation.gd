@@ -28,6 +28,15 @@ const BridgeProfileScript := preload("res://scripts/bridge_profile.gd")
 ##
 ## Only a bridge end that is a plain continuation of one other road can be raised.
 ## A junction stays on the ground because its cap is draped on the terrain.
+##
+## ── Skyways ──────────────────────────────────────────────────────────────────
+## A covered footway bridge over a street (Minneapolis' skyways, mapped as
+## bridge=covered or covered=yes) is a corridor between the upper floors of two
+## buildings, not a ramp from the pavement. Anchored at the ground like any other
+## bridge, its short span could hardly rise and would wall off the street below.
+## Such a run is hung SKYWAY_HEIGHT above the ground for its whole length instead,
+## with no ramps, and its plan is `overhead`: nothing underneath and no collider,
+## so cars drive beneath it.
 
 const KIND_BRIDGE := 0
 const KIND_APPROACH := 1
@@ -73,6 +82,10 @@ const _WATER_WIDTHS := {
 const _WATER_DEFAULT_WIDTH := 2.0
 const _NAVIGABLE := {"river": true, "canal": true}
 
+## Height of a skyway's floor above the street: one storey up, which clears any
+## road (CLEARANCE_ROAD) with room to spare.
+const SKYWAY_HEIGHT := 6.0
+
 ## Ways a ramp may be walked across; a safety stop for degenerate data.
 const _MAX_HOPS := 64
 
@@ -98,6 +111,8 @@ class Plan:
 	var end_ramp: float = -INF
 	## BRIDGE: greatest height of the deck above the ground.
 	var max_lift: float = 0.0
+	## BRIDGE: a skyway hung between buildings; nothing below it, no collider.
+	var overhead: bool = false
 
 	## Surface height at distance `s` along the way. A bridge is independent of the
 	## terrain below it; an approach road never sinks beneath `ground_y`.
@@ -200,6 +215,14 @@ static func _underground(way: OSMParser.OSMWay) -> bool:
 	if RoadProfileScript.is_tunnel(way):
 		return true
 	return way.tags.has("culvert") or String(way.tags.get("tunnel", "")) != ""
+
+
+## A covered bridge for people on foot (or bikes): a skyway candidate. Whether it
+## is hung overhead also depends on it crossing a street (see _plan_run).
+static func _is_covered_walkway(way: OSMParser.OSMWay) -> bool:
+	var covered := String(way.tags.get("bridge", "")) == "covered" \
+		or String(way.tags.get("covered", "no")) not in ["no", ""]
+	return covered and not RoadProfileScript.is_drivable(way)
 
 
 static func _is_bridge_candidate(way: OSMParser.OSMWay, nodes: Dictionary) -> bool:
@@ -465,6 +488,17 @@ func _plan_run(
 		run_pts, run_along, stations, clearance, crossers, run_ids, run_node_ids,
 		bridge_layer)
 
+	var skyway := true
+	for seg: Dictionary in run:
+		skyway = skyway and _is_covered_walkway(seg["way"])
+	if skyway:
+		var crosses_street := false
+		for c: float in clearance:
+			crosses_street = crosses_street or c >= CLEARANCE_ROAD
+		if crosses_street:
+			_plan_skyway(run, seg_lines, seg_offsets, stations, ground, nodes)
+			return
+
 	var pins := _junction_pins(run, seg_lines, seg_offsets, arms, stations, ground)
 
 	# How high each end would like to be, were it free to rise: the lowest height
@@ -515,6 +549,39 @@ func _plan_run(
 	if max_lift < MIN_LIFT:
 		return
 
+	_store_run(run, seg_lines, seg_offsets, profile, max_lift, false, nodes)
+
+	for ramp: Dictionary in ramps:
+		_lay_ramp(
+			int(ramp["node"]), int(ramp["from_way"]), float(ramp["height"]),
+			entry, nodes, pinned, ground_fn)
+
+
+## Hang a skyway run SKYWAY_HEIGHT above the ground at both ends. The deck runs
+## straight between them (BridgeProfile never sags below its chord), whatever the
+## street below does; no approach is ramped, as its ends are inside buildings.
+func _plan_skyway(
+		run: Array, seg_lines: Array, seg_offsets: PackedFloat32Array,
+		stations: PackedFloat32Array, ground: PackedFloat32Array, nodes: Dictionary) -> void:
+	var count := stations.size()
+	var clearance := PackedFloat32Array()
+	clearance.resize(count)
+	clearance.fill(SKYWAY_HEIGHT)
+	var profile := BridgeProfileScript.solve(
+		stations, ground, clearance,
+		ground[0] + SKYWAY_HEIGHT, ground[count - 1] + SKYWAY_HEIGHT)
+	var max_lift := 0.0
+	for i: int in range(count):
+		max_lift = maxf(max_lift, profile.heights[i] - ground[i])
+	_store_run(run, seg_lines, seg_offsets, profile, max_lift, true, nodes)
+
+
+## Give every way of a planned run its BRIDGE plan, and record the deck height at
+## each of its nodes.
+func _store_run(
+		run: Array, seg_lines: Array, seg_offsets: PackedFloat32Array,
+		profile: BridgeProfileScript, max_lift: float, overhead: bool,
+		nodes: Dictionary) -> void:
 	for k: int in range(run.size()):
 		var seg: Dictionary = run[k]
 		var way: OSMParser.OSMWay = seg["way"]
@@ -527,6 +594,7 @@ func _plan_run(
 		plan.offset = seg_offsets[k]
 		plan.reversed = seg["reversed"]
 		plan.max_lift = max_lift
+		plan.overhead = overhead
 		plans[way.id] = plan
 		for i: int in range(way.node_ids.size()):
 			var nid: int = way.node_ids[i]
@@ -534,11 +602,6 @@ func _plan_run(
 			if a < 0.0 or not nodes.has(nid):
 				continue
 			node_heights[nid] = plan.height_at(a, 0.0)
-
-	for ramp: Dictionary in ramps:
-		_lay_ramp(
-			int(ramp["node"]), int(ramp["from_way"]), float(ramp["height"]),
-			entry, nodes, pinned, ground_fn)
 
 
 ## Height an end of the run can be raised to, or its ground height when it cannot

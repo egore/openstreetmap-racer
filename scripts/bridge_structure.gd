@@ -19,6 +19,10 @@ const RoadProfileScript := preload("res://scripts/road_profile.gd")
 ## retaining wall and its collider fills the whole block. Otherwise the car could
 ## drive in underneath a ramp.
 ##
+## A SKYWAY (RoadElevation's overhead plan) is a deck hung between buildings: it
+## gets its slab and fascia but no piers, parapets or colliders, since the car
+## only ever passes underneath.
+##
 ## ── Colliders ────────────────────────────────────────────────────────────────
 ## One convex hull per ~8 m of deck, parapet and pier, all on a single
 ## StaticBody3D. A concave trimesh per bridge would have to be cooked, which is
@@ -31,6 +35,7 @@ const STYLE_WATER := 2
 
 const KIND_BRIDGE := 0
 const KIND_EMBANKMENT := 1
+const KIND_SKYWAY := 2
 
 ## A segment whose deck is lower than this above the ground gets no structure at
 ## all: it is flush enough that the terrain collider and the ribbon do the job.
@@ -101,6 +106,9 @@ static func build(
 			var rt0 := r0 - drop
 			var rt1 := r1 - drop
 
+			if kind == KIND_SKYWAY:
+				_underside(st, lt0, lt1, rt0, rt1, thick)
+				continue
 			if kind == KIND_BRIDGE:
 				_underside(st, lt0, lt1, rt0, rt1, thick)
 				var under := COLLIDER_DEPTH
@@ -121,17 +129,19 @@ static func build(
 				_parapet(st, shapes, rt0, rt1,
 					_flat(lt0, rt0).normalized(), _flat(lt1, rt1).normalized())
 
-	if shapes.is_empty():
+	var mesh := st.commit()
+	if shapes.is_empty() and mesh.get_surface_count() == 0:
 		return null
 
 	var root := Node3D.new()
 	root.name = "Structure"
-	var mesh := st.commit()
 	if mesh.get_surface_count() > 0:
 		var mi := MeshInstance3D.new()
 		mi.name = "Body"
 		mi.mesh = mesh
 		root.add_child(mi)
+	if shapes.is_empty():
+		return root
 	var body := StaticBody3D.new()
 	body.name = "Collision"
 	for points: PackedVector3Array in shapes:

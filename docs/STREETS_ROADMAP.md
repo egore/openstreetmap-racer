@@ -237,6 +237,9 @@ All four steps are in.
   needed. Plans lifting less than 0.15 m are dropped and drawn flush.
 - **Approaches.** Ground-level continuation ways ramp up to a raised bridge end
   (≤ 150 m, ≥ 0.75 m lift) as embankments with retaining skirts and solid colliders.
+- **Skyways.** A covered footway bridge across a street (`bridge=covered` or
+  `covered=yes`) hangs one storey (6 m) up for its whole length, with no ramps,
+  piers, parapets or colliders, so cars drive underneath it.
 - **Structure.** Soffit, fascia, parapets (≥ 0.6 m up) and piers (≥ 1.5 m clear)
   under road, rail and waterway bridges; convex colliders for the player's wheels.
 - **Traffic.** `TrafficRoadNetwork` follows the same plans, so AI cars drive on the

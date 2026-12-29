@@ -292,3 +292,64 @@ func test_subdivide_keeps_every_segment_short() -> void:
 	assert_int(out.size()).is_equal(5)
 	for i: int in range(out.size() - 1):
 		assert_float(out[i].distance_to(out[i + 1])).is_less_equal(8.0)
+
+
+# ─── Skyways ─────────────────────────────────────────────────────────────────
+
+func _skyway(id: int, node_ids: Array, tags: Dictionary = {}) -> OSMParser.OSMWay:
+	var base := {"highway": "footway", "bridge": "covered", "layer": "1"}
+	base.merge(tags, true)
+	return _way(id, node_ids, base)
+
+
+func test_a_skyway_over_a_street_hangs_overhead() -> void:
+	# A 30 m covered footbridge across a street: anchored at the ground it could
+	# rise less than a metre and would block the street below.
+	var nodes := _nodes([
+		_node(1, -15, 0), _node(2, 15, 0), _node(3, 0, -40), _node(4, 0, 40)])
+	var elev := _plan([_skyway(1, [1, 2]), _road(2, [3, 4])], nodes)
+	var plan := elev.plan_for(1)
+	assert_object(plan).is_not_null()
+	assert_bool(plan.overhead).is_true()
+	for s: float in [0.0, 15.0, 30.0]:
+		assert_float(_lift(plan, s)) \
+			.override_failure_message("skyway floor at %.0f m is one storey up" % s) \
+			.is_equal_approx(RoadElevation.SKYWAY_HEIGHT, 0.01)
+
+
+func test_covered_yes_marks_a_skyway_too() -> void:
+	var nodes := _nodes([
+		_node(1, -15, 0), _node(2, 15, 0), _node(3, 0, -40), _node(4, 0, 40)])
+	var way := _way(1, [1, 2], {"highway": "footway", "bridge": "yes", "covered": "yes", "layer": "1"})
+	assert_bool(_plan([way, _road(2, [3, 4])], nodes).plan_for(1).overhead).is_true()
+
+
+func test_a_skyway_makes_no_approach_ramps() -> void:
+	# Its ends are inside buildings; the footways leading on stay on the ground.
+	var nodes := _nodes([
+		_node(1, -15, 0), _node(2, 15, 0), _node(3, 0, -40), _node(4, 0, 40),
+		_node(5, -60, 0)])
+	var walk := _way(3, [5, 1], {"highway": "footway"})
+	var elev := _plan([_skyway(1, [1, 2]), _road(2, [3, 4]), walk], nodes)
+	assert_object(elev.plan_for(3)).is_null()
+
+
+func test_a_covered_footbridge_over_water_is_an_ordinary_bridge() -> void:
+	# A covered bridge across a river (no street below) is walked onto from the
+	# banks, so it keeps its ground anchors.
+	var nodes := _nodes([
+		_node(1, -40, 0), _node(2, 40, 0), _node(3, 0, -80), _node(4, 0, 80)])
+	var river := _way(2, [3, 4], {"waterway": "river"})
+	var plan := _plan([_skyway(1, [1, 2]), river], nodes).plan_for(1)
+	assert_object(plan).is_not_null()
+	assert_bool(plan.overhead).is_false()
+	assert_float(_lift(plan, 0.0)).is_equal_approx(0.0, 0.01)
+
+
+func test_a_covered_road_bridge_is_not_a_skyway() -> void:
+	var nodes := _nodes([
+		_node(1, -150, 0), _node(2, 150, 0), _node(3, 0, -40), _node(4, 0, 40)])
+	var covered := _way(1, [1, 2], {"highway": "primary", "bridge": "covered", "layer": "1"})
+	var plan := _plan([covered, _road(2, [3, 4])], nodes).plan_for(1)
+	assert_bool(plan.overhead).is_false()
+	assert_float(_lift(plan, 0.0)).is_equal_approx(0.0, 0.01)

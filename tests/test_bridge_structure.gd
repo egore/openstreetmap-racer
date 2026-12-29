@@ -126,3 +126,13 @@ func test_the_mesh_has_geometry() -> void:
 	var ok := body != null and body.mesh.get_surface_count() > 0
 	s.free()
 	assert_bool(ok).is_true()
+
+
+func test_a_skyway_has_a_body_but_nothing_to_hit() -> void:
+	var s := _structure(_deck(30.0, 3.0, 6.0), BridgeStructure.KIND_SKYWAY)
+	assert_object(s).is_not_null()
+	assert_object(s.get_node_or_null("Body")) \
+		.override_failure_message("the deck slab is drawn").is_not_null()
+	assert_int(_shape_count(s)) \
+		.override_failure_message("no collider: cars pass underneath").is_equal(0)
+	s.free()

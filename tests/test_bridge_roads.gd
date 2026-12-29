@@ -201,3 +201,27 @@ func test_a_ramp_on_the_flat_is_not_lifted_where_it_does_not_need_to_be() -> voi
 	var far := _y_range(mi, 200.0, 240.0)
 	mi.free()
 	assert_float(far.y).is_less(0.1)
+
+
+# ─── A skyway over a street ──────────────────────────────────────────────────
+
+func test_a_skyway_is_laid_overhead_without_a_collider() -> void:
+	var data := OSMParser.OSMData.new()
+	data.nodes = {
+		1: _node(1, -15, 0), 2: _node(2, 15, 0), 3: _node(3, 0, -60), 4: _node(4, 0, 60)}
+	data.ways = {
+		1: _way(1, [1, 2], {"highway": "footway", "bridge": "covered", "layer": "1"}),
+		2: _way(2, [3, 4], {"highway": "primary"})}
+	var ways: Array = data.ways.values()
+	var builder := OSMWayBuilder.new()
+	builder.network = RoadNetworkContext.build(ways, ways, data.nodes, [])
+	var mi := builder.build_road(data.ways[1], data)
+	assert_object(mi).is_not_null()
+	if mi == null:
+		return
+	var span := _y_range(mi, -15.0, 15.0)
+	var bodies := mi.find_children("*", "StaticBody3D", true, false).size()
+	mi.free()
+	assert_float(span.x).override_failure_message("the whole skyway is a storey up") \
+		.is_greater_equal(5.9)
+	assert_int(bodies).override_failure_message("cars drive underneath").is_equal(0)
