@@ -29,6 +29,16 @@ const BridgeProfileScript := preload("res://scripts/bridge_profile.gd")
 ## Only a bridge end that is a plain continuation of one other road can be raised.
 ## A junction stays on the ground because its cap is draped on the terrain.
 ##
+## ── Side paths ───────────────────────────────────────────────────────────────
+## A bridge's sidewalks and cycle tracks are often mapped as footways of their
+## own beside the carriageway, split wherever a stair or crossing path joins
+## them. Planned on their own, each piece would be anchored at the ground at its
+## ends, which can be an island or the river bank below, and so sag far below
+## the road deck it is built onto. A footway, path or cycleway bridge that runs
+## alongside a planned road deck (parallel, within SIDE_PATH_GAP of its edge)
+## therefore takes the deck's height wherever it runs beside it. Road decks are
+## planned first so their profiles exist when the side paths are.
+##
 ## ── Skyways ──────────────────────────────────────────────────────────────────
 ## A covered footway bridge over a street (Minneapolis' skyways, mapped as
 ## bridge=covered or covered=yes) is a corridor between the upper floors of two
@@ -85,6 +95,14 @@ const _NAVIGABLE := {"river": true, "canal": true}
 ## Height of a skyway's floor above the street: one storey up, which clears any
 ## road (CLEARANCE_ROAD) with room to spare.
 const SKYWAY_HEIGHT := 6.0
+
+## A footway bridge is a side path of a road deck where it runs within this far
+## (m) of the deck's edge...
+const SIDE_PATH_GAP := 6.0
+## ...within this angle of the deck's direction (cosine)...
+const SIDE_PATH_PARALLEL := 0.9
+## ...for at least this share of its length.
+const SIDE_PATH_SHARE := 0.5
 
 ## Ways a ramp may be walked across; a safety stop for degenerate data.
 const _MAX_HOPS := 64
@@ -160,6 +178,10 @@ class Plan:
 
 ## way_id -> Plan for every way that is raised, or ramps up to something raised.
 var plans: Dictionary = {}
+## Raised road decks planned so far, for side paths to follow: Array of
+## { "pts": centreline, "along": its cumulative length, "half_width": float,
+##   "profile": BridgeProfile }.
+var _decks: Array = []
 ## node id -> absolute surface height, for the nodes of elevated ways (so things
 ## mapped at a node, such as a street lamp on a bridge, can be put on the deck).
 var node_heights: Dictionary = {}
@@ -191,10 +213,18 @@ static func plan(
 	var by_class := _index_by_class(ways, nodes)
 	var crossers := _collect_crossers(ways, nodes)
 	var visited := {}
+	var runs: Array = []
+	var walk_runs: Array = []
 	for way: OSMParser.OSMWay in ways:
 		if not bridge_ids.has(way.id) or visited.has(way.id):
 			continue
 		var run := _build_run(way, by_class, bridge_ids, visited)
+		if _is_walk_run(run):
+			walk_runs.append(run)
+		else:
+			runs.append(run)
+	# Road decks first: side paths take their height from them.
+	for run: Array in runs + walk_runs:
 		out._plan_run(run, by_class, crossers, nodes, ground_fn, pinned)
 	return out
 
@@ -223,6 +253,16 @@ static func _is_covered_walkway(way: OSMParser.OSMWay) -> bool:
 	var covered := String(way.tags.get("bridge", "")) == "covered" \
 		or String(way.tags.get("covered", "no")) not in ["no", ""]
 	return covered and not RoadProfileScript.is_drivable(way)
+
+
+## True when every way of a run is a road nobody drives on (footway, path,
+## cycleway, steps, ...).
+static func _is_walk_run(run: Array) -> bool:
+	for seg: Dictionary in run:
+		var way: OSMParser.OSMWay = seg["way"]
+		if _class_of(way) != _CLASS_ROAD or RoadProfileScript.is_drivable(way):
+			return false
+	return true
 
 
 static func _is_bridge_candidate(way: OSMParser.OSMWay, nodes: Dictionary) -> bool:
@@ -500,6 +540,15 @@ func _plan_run(
 			return
 
 	var pins := _junction_pins(run, seg_lines, seg_offsets, arms, stations, ground)
+	# A side path rides on the road deck beside it. Its deck heights replace the
+	# junction pins: a footway meeting another one gets no junction cap, so
+	# nothing on the ground needs it there.
+	var side := _side_path_heights(run_pts, run_along, stations) if _is_walk_run(run) else {}
+	var is_side_path := side.size() >= ceili(count * SIDE_PATH_SHARE)
+	if is_side_path:
+		pins = side.duplicate()
+		pins.erase(0)
+		pins.erase(count - 1)
 
 	# How high each end would like to be, were it free to rise: the lowest height
 	# from which the deck can still climb to everything it must clear. Only a real
@@ -535,6 +584,10 @@ func _plan_run(
 		end_height = maxf(ground[count - 1], minf(end_height, start_height + span))
 		if end_height - ground[count - 1] < MIN_RAMP_LIFT:
 			end_height = ground[count - 1]
+	# A side path's ends are where the deck is, raised or not.
+	if is_side_path:
+		start_height = float(side.get(0, start_height))
+		end_height = float(side.get(count - 1, end_height))
 	var ramps: Array = []   # [{ node, from_way, height }]
 	if start_height > ground[0]:
 		ramps.append({"node": start_node, "from_way": head_way.id, "height": start_height})
@@ -550,6 +603,12 @@ func _plan_run(
 		return
 
 	_store_run(run, seg_lines, seg_offsets, profile, max_lift, false, nodes)
+	if cls == _CLASS_ROAD and not _is_walk_run(run):
+		var half_width := 0.0
+		for seg: Dictionary in run:
+			half_width = maxf(half_width, RoadProfileScript.width_for(seg["way"]) * 0.5)
+		_decks.append({
+			"pts": run_pts, "along": run_along, "half_width": half_width, "profile": profile})
 
 	for ramp: Dictionary in ramps:
 		_lay_ramp(
@@ -601,7 +660,62 @@ func _store_run(
 			var a := line.along_at_node(i)
 			if a < 0.0 or not nodes.has(nid):
 				continue
-			node_heights[nid] = plan.height_at(a, 0.0)
+			# A node shared with another planned way (a stair landing on a
+			# sidewalk deck) keeps the higher surface: whatever is mapped there
+			# stands on the deck.
+			node_heights[nid] = maxf(float(node_heights.get(nid, -INF)), plan.height_at(a, 0.0))
+
+
+## Deck height at each station of a footway run where it runs beside a planned
+## road deck: station index -> height. Empty when it runs beside none.
+func _side_path_heights(
+		run_pts: PackedVector3Array, run_along: PackedFloat32Array,
+		stations: PackedFloat32Array) -> Dictionary:
+	var out := {}
+	if _decks.is_empty():
+		return out
+	for i: int in range(stations.size()):
+		var s := stations[i]
+		var p := _point_at(run_pts, run_along, s)
+		var dir := _point_at(run_pts, run_along, s + 1.0) - _point_at(run_pts, run_along, s - 1.0)
+		var dir2 := Vector2(dir.x, dir.z).normalized()
+		var best_d := INF
+		for deck: Dictionary in _decks:
+			var hit := _nearest_on(deck["pts"], deck["along"], Vector2(p.x, p.z))
+			var d: float = hit["distance"]
+			var deck_len: float = (deck["along"] as PackedFloat32Array)[(deck["along"] as PackedFloat32Array).size() - 1]
+			var at: float = hit["along"]
+			if d > float(deck["half_width"]) + SIDE_PATH_GAP or d >= best_d:
+				continue
+			# Beyond the deck's ends the path is on the approach, not the bridge.
+			if at <= 0.0 or at >= deck_len:
+				continue
+			if absf(dir2.dot(hit["direction"])) < SIDE_PATH_PARALLEL:
+				continue
+			best_d = d
+			out[i] = (deck["profile"] as BridgeProfileScript).height_at(at)
+	return out
+
+
+## The point of a polyline nearest to `q` (XZ): { "distance", "along",
+## "direction" (unit Vector2 of the segment it lies on) }.
+static func _nearest_on(
+		pts: PackedVector3Array, along: PackedFloat32Array, q: Vector2) -> Dictionary:
+	var best := {"distance": INF, "along": 0.0, "direction": Vector2.ZERO}
+	for i: int in range(pts.size() - 1):
+		var a := Vector2(pts[i].x, pts[i].z)
+		var b := Vector2(pts[i + 1].x, pts[i + 1].z)
+		var ab := b - a
+		var len2 := ab.length_squared()
+		if len2 < 0.0001:
+			continue
+		var t := clampf((q - a).dot(ab) / len2, 0.0, 1.0)
+		var d := q.distance_to(a + ab * t)
+		if d < float(best["distance"]):
+			best = {
+				"distance": d, "along": along[i] + t * sqrt(len2),
+				"direction": ab / sqrt(len2)}
+	return best
 
 
 ## Height an end of the run can be raised to, or its ground height when it cannot

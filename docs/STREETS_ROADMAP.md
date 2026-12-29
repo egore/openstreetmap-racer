@@ -237,6 +237,10 @@ All four steps are in.
   needed. Plans lifting less than 0.15 m are dropped and drawn flush.
 - **Approaches.** Ground-level continuation ways ramp up to a raised bridge end
   (≤ 150 m, ≥ 0.75 m lift) as embankments with retaining skirts and solid colliders.
+- **Side paths.** A footway, path or cycleway bridge running parallel beside a
+  raised road deck (within 6 m of its edge for at least half its length) takes
+  the deck's height there, so separately mapped sidewalks split at stairs or
+  crossings stay on the bridge instead of dropping to the ground at every split.
 - **Skyways.** A covered footway bridge across a street (`bridge=covered` or
   `covered=yes`) hangs one storey (6 m) up for its whole length, with no ramps,
   piers, parapets or colliders, so cars drive underneath it.

@@ -353,3 +353,54 @@ func test_a_covered_road_bridge_is_not_a_skyway() -> void:
 	var plan := _plan([covered, _road(2, [3, 4])], nodes).plan_for(1)
 	assert_bool(plan.overhead).is_false()
 	assert_float(_lift(plan, 0.0)).is_equal_approx(0.0, 0.01)
+
+
+# ─── Side paths ──────────────────────────────────────────────────────────────
+
+## A river valley 200 m wide and 20 m deep between x = -100 and x = 100.
+func _valley(x: float, _z: float) -> float:
+	return 0.0 if absf(x) < 100.0 else 20.0
+
+
+## A road bridge across the valley along z = 0, and a sidewalk mapped beside it
+## at z = `offset`, split in the middle where a stair (way 5) joins it.
+func _bridge_with_sidewalk(offset: float, sidewalk_tags: Dictionary = {}) -> RoadElevation:
+	var nodes := _nodes([
+		_node(1, -150, 0, 20), _node(2, 150, 0, 20),
+		_node(11, -150, offset, 20), _node(12, 0, offset), _node(13, 150, offset, 20),
+		_node(14, 0, offset + 20)])
+	var tags := {"highway": "footway", "footway": "sidewalk", "bridge": "yes", "layer": "1"}
+	tags.merge(sidewalk_tags, true)
+	var ways := [
+		_bridge(1, [1, 2]),
+		_way(2, [11, 12], tags),
+		_way(3, [12, 13], tags),
+		_way(5, [12, 14], {"highway": "steps", "bridge": "yes", "layer": "1"}),
+	]
+	return RoadElevation.plan(ways, nodes, Callable(self, "_valley"))
+
+
+func test_a_sidewalk_beside_a_deck_rides_on_it() -> void:
+	var elev := _bridge_with_sidewalk(8.0)
+	var road := elev.plan_for(1)
+	assert_float(_lift(road, 150.0)).override_failure_message("the road deck spans the valley") \
+		.is_greater_equal(19.9)
+	for way_id: int in [2, 3]:
+		var walk := elev.plan_for(way_id)
+		assert_object(walk).is_not_null()
+		for s: float in [10.0, 75.0, 140.0]:
+			var road_s := s if way_id == 2 else s + 150.0
+			assert_float(walk.height_at(s, 0.0)) \
+				.override_failure_message("sidewalk %d at %.0f m follows the road deck" % [way_id, s]) \
+				.is_equal_approx(road.height_at(road_s, 0.0), 0.5)
+	assert_float(float(elev.node_heights[12])) \
+		.override_failure_message("the stair junction mid-bridge does not pull the sidewalk down") \
+		.is_greater_equal(19.5)
+
+
+func test_a_footway_far_from_the_deck_is_planned_on_its_own() -> void:
+	# 40 m off the road's centreline: a separate footbridge, not its sidewalk.
+	var elev := _bridge_with_sidewalk(40.0)
+	assert_float(float(elev.node_heights.get(12, 0.0))) \
+		.override_failure_message("a separate footbridge keeps its own (pinned) profile") \
+		.is_less(1.0)
