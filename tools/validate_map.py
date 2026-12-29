@@ -24,6 +24,15 @@ Checks every highway way:
     (road draped on a hillside edge, one side buried)
   - duplicate consecutive nodes and very long segments
 
+and the bridges among the drivable roads:
+  - a bridge end that connects to no other road ("bridge-gap"): a gap in the
+    network where the deck should meet its approach
+  - a road without bridge=* whose two ends are bridge ends while the terrain
+    drops well below them ("missing-bridge"): most likely a bridge piece that
+    lost its tag, so it is laid on the terrain between two raised decks
+  - a road with layer >= 1 but no bridge=* over terrain that drops well below
+    its ends ("elevated-unbridged"): elevated in OSM, laid on the terrain here
+
 Exit code 1 if any error-level issue is found.
 """
 
@@ -47,6 +56,13 @@ CUT_ERROR_M = 2.5
 FLOAT_WARN_M = -1.5     # midpoint terrain below road ribbon
 CROSS_WARN_M = 2.0      # height diff across 10 m span
 LONG_SEGMENT_M = 80.0
+BRIDGE_DROP_M = 8.0     # terrain this far below a road's ends: it should span
+
+DRIVABLE = {
+    "motorway", "motorway_link", "trunk", "trunk_link", "primary", "primary_link",
+    "secondary", "secondary_link", "tertiary", "tertiary_link", "residential",
+    "unclassified", "service", "living_street",
+}
 
 
 class Dem:
@@ -88,6 +104,62 @@ def haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     return 2 * r * math.asin(math.sqrt(a))
 
 
+def is_bridge(tags: dict[str, str]) -> bool:
+    return tags.get("bridge", "no") != "no"
+
+
+def check_bridges(roads: list[tuple[str, dict[str, str], list[str]]],
+                  nodes: dict[str, tuple[float, float]], dem: Dem) -> list[tuple[str, str, str]]:
+    """Bridge checks over the drivable roads, as (severity, kind, detail).
+
+    `roads` is (way id, tags, node refs) for every drivable highway way.
+    """
+    issues = []
+    ends_of: dict[str, list[str]] = {}
+    nodes_of: dict[str, set[str]] = {}
+    for wid, _tags, refs in roads:
+        for ref in refs:
+            nodes_of.setdefault(ref, set()).add(wid)
+        for ref in (refs[0], refs[-1]):
+            ends_of.setdefault(ref, []).append(wid)
+    bridge_ends = {refs[i] for _wid, tags, refs in roads if is_bridge(tags) for i in (0, -1)}
+
+    for wid, tags, refs in roads:
+        name = tags.get("name", f"way {wid}")
+        if is_bridge(tags):
+            for end, ref in (("start", refs[0]), ("end", refs[-1])):
+                # An end at the edge of the extract is cut off, not a gap.
+                if ref not in nodes or not dem.inside(*nodes[ref]):
+                    continue
+                if nodes_of.get(ref, set()) == {wid}:
+                    lat, lon = nodes[ref]
+                    issues.append(("warn", "bridge-gap",
+                                   f"{name}: bridge {end} at {lat:.5f},{lon:.5f} connects to no road"))
+            continue
+        pts = [nodes[ref] for ref in refs if ref in nodes]
+        if len(pts) < 2:
+            continue
+        heights = [dem.height(lat, lon) for lat, lon in pts]
+        drop = min(heights[0], heights[-1]) - min(heights)
+        if drop < BRIDGE_DROP_M:
+            continue
+        lat, lon = pts[len(pts) // 2]
+        if refs[0] in bridge_ends and refs[-1] in bridge_ends:
+            issues.append(("warn", "missing-bridge",
+                           f"{name}: between two bridge ends but not a bridge; terrain "
+                           f"{drop:.0f} m below its ends at {lat:.5f},{lon:.5f}"))
+            continue
+        try:
+            layer = int(tags.get("layer", "0"))
+        except ValueError:
+            layer = 0
+        if layer >= 1:
+            issues.append(("warn", "elevated-unbridged",
+                           f"{name}: layer={layer} without bridge=*; terrain {drop:.0f} m "
+                           f"below its ends at {lat:.5f},{lon:.5f}"))
+    return issues
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -108,6 +180,7 @@ def main(argv: list[str] | None = None) -> int:
     kinds = Counter()
     roads = segments = 0
     worst_cut = []
+    drivable = []  # (way id, tags, node refs) for the bridge checks
 
     for way in root.iter("way"):
         tags = {t.get("k"): t.get("v") for t in way.iter("tag")}
@@ -116,6 +189,8 @@ def main(argv: list[str] | None = None) -> int:
         roads += 1
         name = tags.get("name", f"way {way.get('id')}")
         refs = [nd.get("ref") for nd in way.iter("nd")]
+        if tags["highway"] in DRIVABLE and len(refs) >= 2:
+            drivable.append((way.get("id"), tags, refs))
         pts = []
         for ref in refs:
             if ref not in nodes:
@@ -172,6 +247,10 @@ def main(argv: list[str] | None = None) -> int:
                 kinds["cross-slope"] += 1
                 issues.append(("warn", "cross-slope",
                                f"{name}: {cross:.1f} m across road at {mlat:.5f},{mlon:.5f}"))
+
+    for issue in check_bridges(drivable, nodes, dem):
+        issues.append(issue)
+        kinds[issue[1]] += 1
 
     print(f"\nChecked {roads} roads, {segments} segments")
     print("Issue counts:", dict(kinds) or "none")
