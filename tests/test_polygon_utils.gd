@@ -304,6 +304,38 @@ func test_flat_polygon_mesh_disables_depth_write_when_layered() -> void:
 		.is_not_equal(BaseMaterial3D.DEPTH_DRAW_DISABLED)
 
 
+func test_green_ground_gets_meadow_shader_in_its_layer() -> void:
+	# Grass and parks share the terrain's procedural meadow surface instead of a
+	# flat fill, but must still keep their place in the ground paint order.
+	var grass_color := PolygonUtils.get_area_color({"landuse": "grass"})
+	var park := PolygonUtils.build_flat_polygon_mesh(_square(10.0), grass_color, 0.01, false, -34)
+	var mat := park.mesh.surface_get_material(0) as ShaderMaterial
+	assert_object(mat).override_failure_message("green ground uses a shader").is_not_null()
+	assert_object(mat.shader).is_same(PolygonUtils.VegetatedGroundShader)
+	assert_int(mat.render_priority).override_failure_message("paint order kept").is_equal(-34)
+	assert_bool((mat.get_shader_parameter("base_color") as Color).is_equal_approx(grass_color)) \
+		.override_failure_message("polygon keeps its own tint").is_true()
+	park.free()
+
+
+func test_vegetation_colour_split() -> void:
+	for tags: Dictionary in [{"landuse": "grass"}, {"leisure": "park"},
+			{"landuse": "farmland"}, {"natural": "scrub"}, {"leisure": "pitch"}]:
+		assert_bool(PolygonUtils.is_vegetation_color(PolygonUtils.get_area_color(tags))) \
+			.override_failure_message("%s reads as vegetation" % tags).is_true()
+	for tags: Dictionary in [{"landuse": "residential"}, {"amenity": "parking"},
+			{"natural": "water"}, {"leisure": "playground"}]:
+		assert_bool(PolygonUtils.is_vegetation_color(PolygonUtils.get_area_color(tags))) \
+			.override_failure_message("%s is not vegetation" % tags).is_false()
+
+
+func test_green_roof_keeps_flat_material() -> void:
+	# Only ground layers take the meadow shader; a green roof is still a roof.
+	var roof := PolygonUtils.build_flat_polygon_mesh(_square(10.0), Color(0.3, 0.6, 0.2), 5.0, false)
+	assert_object(roof.mesh.surface_get_material(0) as StandardMaterial3D).is_not_null()
+	roof.free()
+
+
 # ─── Forest tree mesh ────────────────────────────────────────────────────────
 
 ## Build (once) the cached lollipop mesh and return it. Resets the cache first so

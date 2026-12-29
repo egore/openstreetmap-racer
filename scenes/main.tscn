@@ -23,6 +23,7 @@
 [ext_resource type="Texture2D" path="res://assets/ui/racer-mark.svg" id="21_mark"]
 [ext_resource type="Script" path="res://scripts/street_banner.gd" id="22_street"]
 [ext_resource type="AudioStream" uid="uid://bhowewqtbes27" path="res://sounds/ingame_music.mp3" id="23_music"]
+[ext_resource type="Script" path="res://scripts/grass_field.gd" id="24_grass"]
 
 [sub_resource type="StyleBoxFlat" id="StyleBox_score"]
 bg_color = Color(0.067, 0.098, 0.11, 0.9)
@@ -159,6 +160,10 @@ script = ExtResource("9_lamps")
 [node name="OSMTileManager" type="Node3D" parent="." unique_id=1042673340]
 script = ExtResource("2_tile")
 street_lamp_lights_path = NodePath("../StreetLampLights")
+
+[node name="GrassField" type="Node3D" parent="." unique_id=1042673347]
+script = ExtResource("24_grass")
+tile_manager_path = NodePath("../OSMTileManager")
 
 [node name="TrafficManager" type="Node3D" parent="." unique_id=1042673343]
 script = ExtResource("10_traffic")

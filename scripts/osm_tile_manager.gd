@@ -24,6 +24,8 @@ const TileStreamingPipelineScript := preload("res://scripts/tile_streaming_pipel
 # shared material serves every ground tile — the pattern is driven by world XZ
 # so tiles need no per-instance state and it tiles seamlessly across borders.
 const TerrainShader: Shader = preload("res://scripts/shaders/terrain.gdshader")
+# Tags tile geometry onto the grass mask layer (see GrassField).
+const GrassFieldScript := preload("res://scripts/grass_field.gd")
 
 ## Emitted once the OSM file has been parsed and the spatial index is ready.
 signal data_loaded(osm_data: OSMParser.OSMData)
@@ -511,6 +513,7 @@ func _build_feature(item: FeatureWork) -> void:
 		return
 
 	var t0 := Time.get_ticks_usec()
+	var built: Node = null
 	match item.kind:
 		FeatureWork.Kind.WAY:
 			# Clip linear ways (road/waterway/railway ribbons) to this tile so a
@@ -525,6 +528,7 @@ func _build_feature(item: FeatureWork) -> void:
 					var node := handler.build(item.way, item.ctx)
 					if node != null:
 						item.tile_root.add_child(node)
+						built = node
 					handled = true
 					break
 			_way_builder.tile_clip_rect = null
@@ -535,10 +539,12 @@ func _build_feature(item: FeatureWork) -> void:
 			var mi := _building_builder.build_building_from_way(item.way, item.osm_data)
 			if mi != null:
 				item.tile_root.add_child(mi)
+				built = mi
 		FeatureWork.Kind.ASSETS:
 			var assets_root := _asset_placer.place_assets_batched(item.nodes)
 			if assets_root != null:
 				item.tile_root.add_child(assets_root)
+				built = assets_root
 		FeatureWork.Kind.JUNCTION:
 			var jnode := _junction_builder.build_junction(
 				item.junction, item.sidewalks)
@@ -547,11 +553,15 @@ func _build_feature(item: FeatureWork) -> void:
 				# must find them alongside the ribbons.
 				jnode.add_to_group(&"road_surface")
 				item.tile_root.add_child(jnode)
+				built = jnode
 		FeatureWork.Kind.RELATION:
 			_relation_builder.tile_clip_rect = _tile_clip_rect(item.tile_key) as Variant
 			var rel_node := _relation_builder.build_relation(item.relation, item.osm_data)
 			if rel_node != null:
 				item.tile_root.add_child(rel_node)
+				built = rel_node
+	if built != null:
+		GrassFieldScript.mark_ground(built)
 
 	var elapsed_us := Time.get_ticks_usec() - t0
 	FrameTracerScript.record_usec("build_feature", elapsed_us)
@@ -757,6 +767,16 @@ func get_terrain_height(world_pos: Vector3) -> float:
 	return _height_provider.sample_local_xz(world_pos.x, world_pos.z)
 
 
+## The map-wide height field, or null before the tile source is loaded.
+func get_height_provider() -> HeightProvider:
+	return _height_provider
+
+
+## Edge length (metres) of one terrain-mesh cell.
+func get_terrain_grid_step() -> float:
+	return tile_size / float(max(1, terrain_subdivisions))
+
+
 ## Forwards the debug-labels visibility flag to the asset placer so labels on
 ## newly streamed tiles respect the current setting. Already-placed labels are
 ## in the "debug_labels" scene-tree group; callers toggle those separately.
@@ -814,6 +834,7 @@ func _build_ground(parent: Node3D, tkey: Vector2i, skip_visual: bool = false) ->
 		_build_terrain_ground(parent, tkey, skip_visual)
 	else:
 		_build_flat_ground(parent, tkey)
+	GrassFieldScript.mark_ground(parent.get_node("Ground"))
 
 ## Flat fallback ground (no DEM): a single thin box collider + plane mesh.
 func _build_flat_ground(parent: Node3D, tkey: Vector2i) -> void:

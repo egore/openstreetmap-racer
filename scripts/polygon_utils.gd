@@ -10,7 +10,7 @@ const AREA_COLORS := {
 		"commercial": Color(0.75, 0.65, 0.6),
 		"farmland": Color(0.55, 0.7, 0.35),
 		"forest": Color(0.2, 0.5, 0.15),
-		"grass": Color(0.4, 0.7, 0.3),
+		"grass": Color(0.38, 0.58, 0.27),
 	},
 	"natural": {
 		"water": Color(0.2, 0.4, 0.8),
@@ -18,7 +18,7 @@ const AREA_COLORS := {
 		"scrub": Color(0.4, 0.55, 0.25),
 	},
 	"leisure": {
-		"park": Color(0.35, 0.7, 0.3),
+		"park": Color(0.34, 0.56, 0.26),
 		"pitch": Color(0.3, 0.65, 0.25),
 		"playground": Color(0.7, 0.6, 0.35),          # sandy/bark playground ground
 	},
@@ -157,18 +157,46 @@ const GROUND_NO_PRIORITY := 127
 
 static var _flat_materials: Dictionary = {}
 
+const VegetatedGroundShader: Shader = preload("res://scripts/shaders/terrain_overlay.gdshader")
+
+## How much the green channel must lead red and blue for a colour to count as
+## vegetation. Clears every grass/park/farmland/scrub tone in AREA_COLORS while
+## leaving the greys, tans and blues of paved, built and wet ground out.
+const _VEGETATION_GREEN_LEAD := 1.15
+
+
+## True for land-cover colours that read as growing plants (grass, parks,
+## farmland, forest floor). Those get the procedural meadow shader instead of a
+## flat fill, so a park looks like the terrain grass around it.
+static func is_vegetation_color(color: Color) -> bool:
+	return color.g > maxf(color.r, color.b) * _VEGETATION_GREEN_LEAD
+
 
 ## One material per colour and layer, shared by every polygon that uses them: a
 ## material of its own per polygon costs the renderer a separate uniform set per
 ## draw, and a tile carries hundreds of them.
-static func _flat_material(color: Color, render_priority: int) -> StandardMaterial3D:
+static func _flat_material(color: Color, render_priority: int) -> Material:
 	var key := [color, render_priority]
 	if not _flat_materials.has(key):
-		var mat := StandardMaterial3D.new()
-		mat.albedo_color = color
-		_apply_ground_layering(mat, render_priority)
-		_flat_materials[key] = mat
+		if render_priority != GROUND_NO_PRIORITY and is_vegetation_color(color):
+			_flat_materials[key] = _vegetated_ground_material(color, render_priority)
+		else:
+			var mat := StandardMaterial3D.new()
+			mat.albedo_color = color
+			_apply_ground_layering(mat, render_priority)
+			_flat_materials[key] = mat
 	return _flat_materials[key]
+
+
+## Meadow-shader material for a green ground layer. The shader drops depth
+## writes itself (render_mode depth_draw_never), so only the paint order is set
+## here, matching what _apply_ground_layering does for the flat fills.
+static func _vegetated_ground_material(color: Color, render_priority: int) -> ShaderMaterial:
+	var mat := ShaderMaterial.new()
+	mat.shader = VegetatedGroundShader
+	mat.set_shader_parameter("base_color", color)
+	mat.render_priority = clampi(render_priority, -128, 127)
+	return mat
 
 
 ## Apply the painter's-algorithm ground layering to a material: disable
