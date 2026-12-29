@@ -1,0 +1,50 @@
+OpenStreetMap Racer
+Copyright 2026 Christoph Brill <opensource@christophbrill.de>
+
+The source code is licensed under the Apache License, Version 2.0 (see
+LICENSE). Creative assets are licensed under CC BY-NC 4.0 (see
+LICENSE-ASSETS). See the "License" section of README.md for which
+files fall under which license, and REUSE.toml for the per-file mapping.
+
+Third-party material
+--------------------
+
+Map data
+  Contains data from OpenStreetMap, (c) OpenStreetMap contributors,
+  available under the Open Database License (ODbL) 1.0.
+  https://www.openstreetmap.org/copyright
+  This data is NOT covered by the non-commercial restriction of the
+  game's assets; ODbL terms apply to it and to databases derived from it.
+
+Elevation data
+  Contains modified Copernicus DEM GLO-30 data, produced using
+  Copernicus data and information funded by the European Union.
+  (Only applies when you bake a DEM from it with tools/bake_dem.py.)
+
+Fonts
+  Barlow and Barlow Condensed, Copyright 2017 The Barlow Project
+  Authors (https://github.com/jpt/barlow), licensed under the SIL Open
+  Font License 1.1. See assets/ui/fonts/OFL.txt.
+
+Sound effects (from https://freesound.org, edited; see sounds/SOURCES.md)
+  car_engine.mp3     "car engine" by modman34 (CC0 1.0)
+                     https://freesound.org/s/512558/
+  dirt_driving.ogg   "Gravel1_Kilanasan_Sweden" by gis_sweden (CC0 1.0)
+                     https://freesound.org/s/268175/
+  tire_screech.wav   "Chrysler LHS tire squeal 02 (04-25-2009)" by
+                     audible-edge (CC0 1.0)
+                     https://freesound.org/s/71737/
+  impact.wav         "Car Crash Elements Sideswipe 01" by
+                     PNMCarrieRailfan (CC BY-NC 4.0)
+                     https://freesound.org/s/682371/
+                     Trimmed, converted to mono and loudness-normalised.
+
+Music
+  menu_music.mp3 and ingame_music.mp3 were generated with YuE2 3B
+  (m-a-p, https://huggingface.co/m-a-p/YuE2-3B), whose weights are
+  licensed CC BY-NC 4.0. They must not be used commercially.
+
+Engine
+  Built with the Godot Engine (MIT), (c) Juan Linietsky, Ariel Manzur
+  and Godot Engine contributors. https://godotengine.org/license
+  Tests use gdUnit4 (MIT).

@@ -1,5 +1,18 @@
 All sound files were downloaded from https://freesound.org, except `menu_music.mp3` and `ingame_music.mp3` (generated, see below).
 
+## Licenses
+
+| Asset | Original | License | Attribution |
+|---|---|---|---|
+| car_engine.mp3 | https://freesound.org/s/512558/ | CC0 1.0 | modman34 |
+| dirt_driving.ogg | https://freesound.org/s/268175/ | CC0 1.0 | gis_sweden |
+| tire_screech.wav | https://freesound.org/s/71737/ | CC0 1.0 | audible-edge |
+| impact.wav | https://freesound.org/s/682371/ | CC BY-NC 4.0 | PNMCarrieRailfan (edited) |
+| menu_music.mp3, ingame_music.mp3 | generated | CC BY-NC 4.0 (YuE2 weights are CC BY-NC 4.0) | Christoph Brill |
+
+`raw_sources/492940__timbre__short-scrape-like-car-body-or-window-scratch.flac`
+(currently unused, not tracked in git) is CC BY-NC 4.0 by Timbre; credit them if it is ever used.
+
 ## Game assets (in this folder)
 
 | Asset | Source file | Processing |

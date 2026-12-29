@@ -1,0 +1,51 @@
+version = 1
+SPDX-PackageName = "OpenStreetMap Racer"
+SPDX-PackageSupplier = "Christoph Brill <opensource@christophbrill.de>"
+SPDX-PackageDownloadLocation = "https://github.com/egore/openstreetmap-racer"
+
+# Later annotations override earlier ones, so keep the general rule first.
+
+[[annotations]]
+path = "**"
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 Christoph Brill <opensource@christophbrill.de>"
+SPDX-License-Identifier = "Apache-2.0"
+
+[[annotations]]
+path = [
+  "scenes/models/*.blend",
+  "assets/ui/*.svg",
+  "logo.svg",
+  "docs/screenshot.png",
+  "data/map.osm",
+  "sounds/menu_music.mp3",
+  "sounds/ingame_music.mp3",
+]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 Christoph Brill <opensource@christophbrill.de>"
+SPDX-License-Identifier = "CC-BY-NC-4.0"
+
+# Derived from a CC BY-NC 4.0 Freesound sample by PNMCarrieRailfan.
+[[annotations]]
+path = "sounds/impact.wav"
+precedence = "aggregate"
+SPDX-FileCopyrightText = [
+  "PNMCarrieRailfan (original sample, https://freesound.org/s/682371/)",
+  "2026 Christoph Brill <opensource@christophbrill.de> (edit)",
+]
+SPDX-License-Identifier = "CC-BY-NC-4.0"
+
+# Derived from CC0 Freesound samples; CC0 cannot be narrowed to non-commercial.
+[[annotations]]
+path = ["sounds/car_engine.mp3", "sounds/dirt_driving.ogg", "sounds/tire_screech.wav"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = [
+  "modman34, gis_sweden, audible-edge (original CC0 samples on freesound.org)",
+]
+SPDX-License-Identifier = "CC0-1.0"
+
+[[annotations]]
+path = "assets/ui/fonts/*.ttf"
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2017 The Barlow Project Authors (https://github.com/jpt/barlow)"
+SPDX-License-Identifier = "OFL-1.1"

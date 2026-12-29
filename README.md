@@ -416,3 +416,30 @@ Further options for even larger or live datasets:
 - A **PostGIS** database with `osm2pgsql` imported data, queried via GDScript HTTP or GDExtension
 - The **Overpass API** for on-the-fly tile fetching
 - A binary per-tile format (instead of `.osm` XML) to shrink the cache on disk
+
+## License
+
+This repository uses two licenses:
+
+| What | License |
+|---|---|
+| Source code: `scripts/`, `tools/`, `tests/`, shaders, scenes (`*.tscn`), project and export config, documentation | [Apache-2.0](LICENSE) |
+| Creative assets I made: `scenes/models/*.blend`, `logo.svg`, `assets/ui/*.svg`, `docs/screenshot.png`, `data/map.osm`, the two music tracks in `sounds/` | [CC BY-NC 4.0](LICENSE-ASSETS) |
+| Sound effects from Freesound | Their original licenses: CC0 for `car_engine.mp3`, `dirt_driving.ogg` and `tire_screech.wav`; CC BY-NC 4.0 for `impact.wav` (see [`sounds/SOURCES.md`](sounds/SOURCES.md)) |
+| Barlow fonts | [SIL OFL 1.1](assets/ui/fonts/OFL.txt) |
+| OpenStreetMap data | [ODbL 1.0](https://www.openstreetmap.org/copyright), (c) OpenStreetMap contributors |
+
+You may use, modify and sell the **code** under Apache-2.0, including in
+commercial products. The **assets** under CC BY-NC 4.0 may not be used for
+commercial purposes. To remove any doubt: selling the game or the assets,
+bundling them in a paid product, or using them in an ad-supported or otherwise
+monetised product all count as commercial use. Sharing and modifying them for
+personal, educational or hobby projects is fine, with attribution.
+
+The music was generated with YuE2 3B, whose weights are CC BY-NC 4.0, so the
+tracks are non-commercial regardless of what the code license allows. OSM data
+cannot be restricted to non-commercial use; it stays under the ODbL and needs
+the attribution "(c) OpenStreetMap contributors".
+
+Third-party credits are listed in [`NOTICE`](NOTICE); the per-file mapping is in
+[`REUSE.toml`](REUSE.toml).
