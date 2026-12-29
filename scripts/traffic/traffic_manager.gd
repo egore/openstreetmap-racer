@@ -701,6 +701,7 @@ func _lane_offset_for(road: TrafficRoadNetwork.Road) -> float:
 func _spawn_car() -> TrafficCar:
 	var car: TrafficCar = TRAFFIC_CAR_SCENE.instantiate()
 	car.ground_sampler = _terrain_height
+	car.deck_sampler = _deck_height
 	add_child(car)
 	_cars.append(car)
 	car.impacted.connect(_on_car_impacted.bind(car))
@@ -714,6 +715,12 @@ func _terrain_height(x: float, z: float) -> float:
 	if provider == null or not provider.is_ready():
 		return NAN
 	return provider.sample_mesh_height(x, z)
+
+
+## Height of the bridge deck or approach ramp at (x, z) that a route at `route_y`
+## there is on; NAN when it is on none.
+func _deck_height(x: float, z: float, route_y: float) -> float:
+	return _network.deck_height_at(x, z, route_y)
 
 
 ## A traffic car was hit. If the player is what hit it, tell the game how hard:

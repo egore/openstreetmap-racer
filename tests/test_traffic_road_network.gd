@@ -322,3 +322,31 @@ func test_a_bridge_route_is_dense_enough_to_show_the_deck() -> void:
 	var net := TrafficRoadNetwork.new()
 	net.build(data)
 	assert_int(net.get_roads()[0].points.size()).is_greater(10)
+
+
+func _overpass_net() -> TrafficRoadNetwork:
+	var data := OSMParser.OSMData.new()
+	data.nodes = {
+		1: _node(1, -120, 0), 2: _node(2, 120, 0), 3: _node(3, 0, -60), 4: _node(4, 0, 60)}
+	data.ways = {
+		1: _way(1, [1, 2], {"highway": "primary", "bridge": "yes", "layer": "1"}),
+		2: _way(2, [3, 4], {"highway": "primary"})}
+	var net := TrafficRoadNetwork.new()
+	net.build(data)
+	return net
+
+
+func test_a_car_on_the_deck_is_given_the_deck_height() -> void:
+	var net := _overpass_net()
+	assert_float(net.deck_height_at(0.0, 0.0, 5.0)).is_equal_approx(5.0, 0.2)
+
+
+func test_a_car_under_the_bridge_is_not_put_on_its_deck() -> void:
+	# The road below shares the deck's x/z; only its own height tells them apart.
+	var net := _overpass_net()
+	assert_bool(is_nan(net.deck_height_at(0.0, 0.0, 0.0))).is_true()
+
+
+func test_beside_the_deck_there_is_no_deck() -> void:
+	var net := _overpass_net()
+	assert_bool(is_nan(net.deck_height_at(0.0, 30.0, 5.0))).is_true()

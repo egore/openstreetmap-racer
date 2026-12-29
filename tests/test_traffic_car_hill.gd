@@ -135,3 +135,29 @@ func test_without_a_terrain_the_car_rides_its_route() -> void:
 	auto_free(car)
 	car.set_route(PackedVector3Array([Vector3(0, 1, 0), Vector3(100, 1, 0)]), 50.0)
 	assert_float(car.global_position.y).is_equal_approx(1.0 + car._ride_height, 0.01)
+
+
+# ─── Bridges ─────────────────────────────────────────────────────────────────
+
+## A deck at 5 m over flat ground: the route runs along it.
+func _deck_car(with_deck_sampler: bool) -> TrafficCar:
+	var car: TrafficCar = TrafficCarScene.instantiate()
+	add_child(car)
+	auto_free(car)
+	car.cruise_speed = 8.0
+	car.ground_sampler = func(_x: float, _z: float) -> float: return 0.0
+	if with_deck_sampler:
+		car.deck_sampler = func(_x: float, _z: float, route_y: float) -> float:
+			return 5.0 if absf(route_y - 5.0) < 1.2 else NAN
+	car.set_route(PackedVector3Array([Vector3(0, 5, 0), Vector3(_ROAD_LENGTH, 5, 0)]), 50.0)
+	return car
+
+
+func test_a_car_on_a_bridge_rides_the_deck_not_the_ground_below() -> void:
+	var car := _deck_car(true)
+	assert_float(car.global_position.y - car._ride_height).is_between(4.9, 5.2)
+
+
+func test_without_the_deck_the_car_would_sit_on_the_ground() -> void:
+	var car := _deck_car(false)
+	assert_float(car.global_position.y - car._ride_height).is_less(0.2)

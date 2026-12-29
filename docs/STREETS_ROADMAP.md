@@ -240,8 +240,11 @@ All four steps are in.
   41 bridges seen from several tiles, 0 disagreeing profiles; planning averages
   ~6.5 ms per tile with a bridge (max 41 ms).
 
-Not done: a visual pass in a real window, and traffic cars that follow terrain
-(`ground_sampler`) must not pull cars off decks once that lands.
+Cars ride the terrain mesh (`ground_sampler`), which is below a deck, so
+`TrafficRoadNetwork.deck_height_at` tells a car which deck it is on. It is matched
+by the height of the car's route, because the road under a bridge shares its x/z.
+
+Not done: a visual pass in a real window.
 
 ## v2 — deferred, in rough priority order
 

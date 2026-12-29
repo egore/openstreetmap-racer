@@ -153,6 +153,17 @@ var _by_node: Dictionary = {}
 ## The vertical plan of every elevated way, and the terrain it is anchored to.
 var _elevations: RoadElevationScript = null
 var _ground_fn: Callable = Callable()
+## Where the raised roads are, by grid cell, so a car can ask what deck it is on.
+var _decks: Dictionary = {}
+
+## Edge of a deck-index cell (m). A segment is at most STATION_STEP long.
+const DECK_CELL := 16.0
+## How far (m) a deck's height may be from the height a car's route has there for
+## the car to be on that deck. A route over a bridge is on the deck; a route under
+## it is metres lower.
+const DECK_MATCH := 1.2
+## Room (m) beyond the road's edge that still counts as on its deck.
+const DECK_MARGIN := 1.0
 
 ## Build the drivable road list from parsed OSM data. Safe to call with null (no
 ## data yet) — yields an empty network. Idempotent: rebuilds from scratch.
@@ -162,6 +173,7 @@ func build(osm_data: OSMParser.OSMData) -> void:
 	_by_node.clear()
 	_elevations = null
 	_ground_fn = Callable()
+	_decks.clear()
 	if osm_data == null:
 		return
 	# Junction nodes must be known *before* splitting: a node is a junction if two
@@ -190,7 +202,52 @@ func build(osm_data: OSMParser.OSMData) -> void:
 			road.segment_id = _segment_id_for(road.way_id, road.start_node, road.end_node)
 			_roads.append(road)
 			_by_way_id[road.segment_id] = road
+			if _elevations.plan_for(road.way_id) != null:
+				_index_deck(road)
 	_build_junction_index()
+
+
+func _index_deck(road: Road) -> void:
+	var half := road.width * 0.5 + DECK_MARGIN
+	for i: int in range(road.points.size() - 1):
+		var a := road.points[i]
+		var b := road.points[i + 1]
+		var seg := PackedFloat32Array([a.x, a.y, a.z, b.x, b.y, b.z, half])
+		var lo := Vector2i(
+			floori((minf(a.x, b.x) - half) / DECK_CELL), floori((minf(a.z, b.z) - half) / DECK_CELL))
+		var hi := Vector2i(
+			floori((maxf(a.x, b.x) + half) / DECK_CELL), floori((maxf(a.z, b.z) + half) / DECK_CELL))
+		for cx: int in range(lo.x, hi.x + 1):
+			for cz: int in range(lo.y, hi.y + 1):
+				var key := Vector2i(cx, cz)
+				if not _decks.has(key):
+					_decks[key] = []
+				_decks[key].append(seg)
+
+
+## Height of the raised road under (x, z) that a car whose route is at `near_y`
+## there is driving on; NAN when it is on none. A road crossing under a bridge
+## shares the bridge's x/z, so the deck has to be picked by height, not position.
+func deck_height_at(x: float, z: float, near_y: float) -> float:
+	var cell: Array = _decks.get(Vector2i(floori(x / DECK_CELL), floori(z / DECK_CELL)), [])
+	var best := NAN
+	var best_gap := DECK_MATCH
+	for seg: PackedFloat32Array in cell:
+		var abx := seg[3] - seg[0]
+		var abz := seg[5] - seg[2]
+		var len_sq := abx * abx + abz * abz
+		if len_sq < 0.0001:
+			continue
+		var t := clampf(((x - seg[0]) * abx + (z - seg[2]) * abz) / len_sq, 0.0, 1.0)
+		var dx := x - (seg[0] + abx * t)
+		var dz := z - (seg[2] + abz * t)
+		if dx * dx + dz * dz > seg[6] * seg[6]:
+			continue
+		var y := lerpf(seg[1], seg[4], t)
+		if absf(y - near_y) <= best_gap:
+			best_gap = absf(y - near_y)
+			best = y
+	return best
 
 
 ## Stable, build-independent segment id from the parent way id and endpoint

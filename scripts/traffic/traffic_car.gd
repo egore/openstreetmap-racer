@@ -90,6 +90,10 @@ var on_roundabout: bool = false
 ## (NAN where unknown). Set by the manager; without it the car rides the route's
 ## own heights.
 var ground_sampler: Callable = Callable()
+## Height of the bridge deck or ramp a car is on at a world (x, z), as
+## `func(x, z, route_y) -> float` (NAN when on none). The terrain is below a deck,
+## so without this a car on a bridge would be set on the ground under it.
+var deck_sampler: Callable = Callable()
 ## Whether the junction ahead has granted this car entry (see TrafficJunctions).
 ## Always true when there is no junction to wait for.
 var junction_granted: bool = true
@@ -621,11 +625,15 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 
 ## Height of the ground at `point`, which lies `ahead` metres along the car's route
 ## from where it is. The terrain mesh the body actually rests on when the manager
-## supplies it; else the route.
+## supplies it, or the deck of a bridge or ramp the route is on; else the route.
 func _ground_height(point: Vector3, ahead: float) -> float:
 	if ground_sampler.is_valid():
 		var h: float = ground_sampler.call(point.x, point.z)
 		if not is_nan(h):
+			if deck_sampler.is_valid():
+				var deck: float = deck_sampler.call(point.x, point.z, _route.pos_at(_s + ahead).y)
+				if not is_nan(deck):
+					return maxf(h, deck)
 			return h
 	return _route.pos_at(_s + ahead).y
 
