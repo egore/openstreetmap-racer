@@ -255,3 +255,70 @@ func test_cars_drive_the_rounded_centreline() -> void:
 			.override_failure_message("(%.2f, %.2f) left the corner" % [p.x, p.z]) \
 			.is_true()
 	assert_float(road.length).is_less(80.0)
+
+
+# ─── Bridges and tunnels ─────────────────────────────────────────────────────
+
+func _node(id: int, x: float, z: float) -> OSMParser.OSMNode:
+	var n := OSMParser.OSMNode.new()
+	n.id = id
+	n.local_pos = Vector3(x, 0.0, z)
+	return n
+
+
+func _way(id: int, node_ids: Array, tags: Dictionary) -> OSMParser.OSMWay:
+	var w := OSMParser.OSMWay.new()
+	w.id = id
+	var ids: Array[int] = []
+	for n: int in node_ids:
+		ids.append(n)
+	w.node_ids = ids
+	w.tags = tags
+	return w
+
+
+func test_tunnel_road_carries_no_traffic() -> void:
+	# A tunnel is not drawn, so a car on it would be driving across open ground.
+	var data := OSMParser.OSMData.new()
+	data.nodes = {1: _node(1, 0, 0), 2: _node(2, 200, 0)}
+	data.ways = {1: _way(1, [1, 2], {"highway": "primary", "tunnel": "yes", "layer": "-1"})}
+	var net := TrafficRoadNetwork.new()
+	net.build(data)
+	assert_int(net.road_count()).is_equal(0)
+
+
+func test_cars_drive_on_the_deck_of_a_bridge_not_under_it() -> void:
+	# Over a road below: the deck is 5 m up in the middle, and the route the cars
+	# follow has to be too.
+	var data := OSMParser.OSMData.new()
+	data.nodes = {
+		1: _node(1, -120, 0), 2: _node(2, 120, 0), 3: _node(3, 0, -60), 4: _node(4, 0, 60)}
+	data.ways = {
+		1: _way(1, [1, 2], {"highway": "primary", "bridge": "yes", "layer": "1"}),
+		2: _way(2, [3, 4], {"highway": "primary"})}
+	var net := TrafficRoadNetwork.new()
+	net.build(data)
+	var deck: TrafficRoadNetwork.Road = null
+	for road: TrafficRoadNetwork.Road in net.get_roads():
+		if road.way_id == 1:
+			deck = road
+	assert_object(deck).is_not_null()
+	if deck == null:
+		return
+	var top := 0.0
+	for p: Vector3 in deck.points:
+		top = maxf(top, p.y)
+	assert_float(top) \
+		.override_failure_message("the route over a bridge must follow its deck") \
+		.is_greater_equal(4.9)
+	assert_float(deck.points[0].y).is_equal_approx(0.0, 0.05)
+
+
+func test_a_bridge_route_is_dense_enough_to_show_the_deck() -> void:
+	# Two nodes 240 m apart would otherwise be a straight line, hump and all.
+	var data := OSMParser.OSMData.new()
+	data.nodes = {1: _node(1, 0, 0), 2: _node(2, 240, 0)}
+	data.ways = {1: _way(1, [1, 2], {"highway": "primary", "bridge": "yes", "layer": "1"})}
+	var net := TrafficRoadNetwork.new()
+	net.build(data)
+	assert_int(net.get_roads()[0].points.size()).is_greater(10)

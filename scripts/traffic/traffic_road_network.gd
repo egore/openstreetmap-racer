@@ -2,6 +2,8 @@ class_name TrafficRoadNetwork
 extends RefCounted
 
 const RoadCentrelineScript := preload("res://scripts/road_centreline.gd")
+const RoadElevationScript := preload("res://scripts/road_elevation.gd")
+const RoadProfileScript := preload("res://scripts/road_profile.gd")
 
 ## Drivable road graph extracted once from parsed OSM data, used by the
 ## TrafficManager to spawn and route AI cars.
@@ -16,7 +18,9 @@ const RoadCentrelineScript := preload("res://scripts/road_centreline.gd")
 ##
 ## Elevation: points keep the OSM node's local_pos.y (already lifted onto the DEM
 ## by the parser), so a car placed on a road segment sits at roughly terrain
-## height even before its physics settles.
+## height even before its physics settles. A bridge, or a road ramping up to one,
+## takes its heights from the same RoadElevation plan the ribbon is built from, so
+## cars drive on the deck and not through it.
 
 ## A single drivable road: the ordered world-space centreline points plus the
 ## metadata the traffic manager needs to populate and route it.
@@ -146,6 +150,9 @@ var _by_way_id: Dictionary = {}
 ## physically joined there, so a car reaching that node can roll onto the other
 ## road with no discontinuity. Built once in build().
 var _by_node: Dictionary = {}
+## The vertical plan of every elevated way, and the terrain it is anchored to.
+var _elevations: RoadElevationScript = null
+var _ground_fn: Callable = Callable()
 
 ## Build the drivable road list from parsed OSM data. Safe to call with null (no
 ## data yet) — yields an empty network. Idempotent: rebuilds from scratch.
@@ -153,6 +160,8 @@ func build(osm_data: OSMParser.OSMData) -> void:
 	_roads.clear()
 	_by_way_id.clear()
 	_by_node.clear()
+	_elevations = null
+	_ground_fn = Callable()
 	if osm_data == null:
 		return
 	# Junction nodes must be known *before* splitting: a node is a junction if two
@@ -163,6 +172,10 @@ func build(osm_data: OSMParser.OSMData) -> void:
 	# hit a "dead end" at the end of every way and got teleported away. That was
 	# the biggest cause of the wiggling/jumping.
 	var junctions := _find_junction_nodes(osm_data)
+	if osm_data.height_provider != null and osm_data.height_provider.is_ready():
+		_ground_fn = Callable(osm_data.height_provider, "sample_mesh_height")
+	_elevations = RoadElevationScript.plan(
+		osm_data.ways.values(), osm_data.nodes, _ground_fn, junctions)
 	for way: OSMParser.OSMWay in osm_data.ways.values():
 		for road: Road in _roads_from_way(way, osm_data, junctions):
 			# Identify a segment by its parent way + endpoint nodes rather than a
@@ -558,7 +571,10 @@ static func _is_drivable_way(way: OSMParser.OSMWay) -> bool:
 		return false
 	# An explicit area=yes highway is a plaza/parking aisle polygon, not a line to
 	# drive down; skip it.
-	return way.tags.get("area", "no") != "yes"
+	if way.tags.get("area", "no") == "yes":
+		return false
+	# A tunnel is not drawn, so a car on it would be driving across open ground.
+	return not RoadProfileScript.is_tunnel(way)
 
 
 ## Turn one OSM way into one or more drivable Road *segments*, split at every
@@ -601,14 +617,22 @@ func _roads_from_way(way: OSMParser.OSMWay, osm_data: OSMParser.OSMData, junctio
 	# node. Each cut node is shared between the segment ending there and the next
 	# segment starting there, so consecutive segments of the same way stay
 	# connected in the graph too.
+	var plan: RoadElevationScript.Plan = null
+	if _elevations != null:
+		plan = _elevations.plan_for(way.id)
 	var seg_start := 0
 	for i: int in range(1, present_ids.size()):
 		var is_last := i == present_ids.size() - 1
 		var is_junction: bool = junctions.has(present_ids[i])
 		if is_junction or is_last:
+			var span := line.between_nodes(present_k[seg_start], present_k[i])
+			if plan != null:
+				# Dense enough for the deck's profile to show between the nodes.
+				span = plan.elevate(
+					RoadElevationScript.subdivide_xz(span, RoadElevationScript.STATION_STEP),
+					line.along_at_node(present_k[seg_start]), _ground_fn, true)
 			var seg := _make_segment(
-				way.id, highway_type, width, one_way, present_ids, seg_start, i,
-				line.between_nodes(present_k[seg_start], present_k[i]))
+				way.id, highway_type, width, one_way, present_ids, seg_start, i, span)
 			if seg != null:
 				seg.speed_limit = speed_limit
 				seg.roundabout = _is_roundabout(way.tags)
