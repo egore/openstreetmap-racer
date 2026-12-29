@@ -221,3 +221,7 @@ wetness={
 "type": "float",
 "value": 0.0
 }
+vegetation_camera={
+"type": "vec3",
+"value": Vector3(0, 0, 0)
+}

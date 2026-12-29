@@ -1,0 +1,7 @@
+[gd_resource type="Resource" format=3]
+
+[resource]
+metadata/views = 8
+metadata/models = PackedStringArray("res://scenes/models/tree-oak_1.blend", "res://scenes/models/tree-oak_2.blend", "res://scenes/models/tree-oak_3.blend", "res://scenes/models/tree-birch_1.blend", "res://scenes/models/tree-birch_2.blend", "res://scenes/models/tree-birch_3.blend", "res://scenes/models/tree-poplar_1.blend", "res://scenes/models/tree-poplar_2.blend", "res://scenes/models/tree-poplar_3.blend", "res://scenes/models/tree-pine_1.blend", "res://scenes/models/tree-pine_2.blend", "res://scenes/models/tree-pine_3.blend")
+metadata/frame = PackedFloat32Array(8.0111, 9.0385, 9.4487, 7.3450, 8.7563, 6.6743, 11.0067, 13.5261, 8.8043, 8.5386, 9.9822, 6.9005)
+metadata/pad = PackedFloat32Array(0.2267, 0.2558, 0.2674, 0.2079, 0.2478, 0.1889, 0.3115, 0.3828, 0.2492, 0.2417, 0.2825, 0.1953)

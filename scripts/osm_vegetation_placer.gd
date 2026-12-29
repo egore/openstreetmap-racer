@@ -1,13 +1,14 @@
 class_name OSMVegetationPlacer
 extends RefCounted
 
-## Street trees and shrubs: natural=tree and natural=shrub nodes, natural=tree_row
-## ways and natural=shrubbery areas. Forests and scrub are not handled here; they
-## scatter hundreds of plants per hectare and keep PolygonUtils' cheap shapes.
+## Trees and shrubs: natural=tree and natural=shrub nodes, natural=tree_row ways,
+## natural=shrubbery beds and forests (natural=wood, landuse=forest). Scrub keeps
+## PolygonUtils' cheap balls.
 ##
 ## plan() is pure data and runs on the tile-streaming worker. build() turns the
 ## plan into one MultiMesh per model and one StaticBody3D carrying a trunk
-## collider per tree, on the main thread.
+## collider per street tree, on the main thread. Forest trees have no colliders
+## and are built by ForestTrees, as impostors with full models only up close.
 
 const RoadProfileScript := preload("res://scripts/road_profile.gd")
 
@@ -59,6 +60,9 @@ const SPECIES := {
 const BROADLEAVED: Array[String] = ["oak", "birch", "poplar"]
 const NEEDLELEAVED: Array[String] = ["pine"]
 const ANY_TREE: Array[String] = ["oak", "birch", "poplar", "pine"]
+## Poplars line streets and fields; they're rare in woodland.
+const FOREST_BROADLEAVED: Array[String] = ["oak", "birch"]
+const FOREST_MIXED: Array[String] = ["oak", "birch", "pine"]
 
 ## OSM genus (Latin, lower case) -> the closest model we have.
 const GENUS := {
@@ -77,6 +81,11 @@ const TREE_ROW_SPACING := 9.0
 ## Shrubs per m² in a natural=shrubbery bed, and a cap for huge beds.
 const SHRUBBERY_DENSITY := 0.12
 const MAX_SHRUBS_PER_AREA := 200
+## Forest trees per m², about one per 20 m².
+const FOREST_DENSITY := 0.05
+## A forest tree this close to a carriageway edge is left out, not moved: roads
+## through woods are cut through them.
+const FOREST_ROAD_CLEARANCE := 1.0
 ## How far beyond the carriageway edge a trunk (or a shrub's centre) must stand.
 ## OSM street trees are often mapped a metre into the road; without this they
 ## would block lanes, and with trunk colliders, traffic.
@@ -103,6 +112,8 @@ class Plant:
 	var jitter: float = 1.0
 	## Collider radius at model scale; 0 for no collider.
 	var trunk_radius: float = 0.0
+	## Part of a forest: drawn by ForestTrees, never collides.
+	var forest: bool = false
 
 
 ## Whether a way is planted here rather than rendered as an area.
@@ -121,10 +132,13 @@ static func is_tree_row(way: OSMParser.OSMWay) -> bool:
 ## `clip_rect`  – [min_x, max_x, min_z, max_z]; tree rows and beds crossing
 ##                several tiles only plant inside this one.
 ## `hp`         – nullable; when ready, plants stand on the terrain mesh.
+## `relations`  – the tile's relations (forest multipolygons are picked out).
+## `way_index`  – id -> OSMWay resolving the relations' members.
 static func plan(
 		nodes: Array, ways: Array, way_nodes: Dictionary,
 		roads: Array, road_nodes: Dictionary, pins: Dictionary,
-		clip_rect: Array, hp: HeightProvider) -> Array[Plant]:
+		clip_rect: Array, hp: HeightProvider,
+		relations: Array = [], way_index: Dictionary = {}) -> Array[Plant]:
 	var plants: Array[Plant] = []
 	for node: OSMParser.OSMNode in nodes:
 		var natural: String = node.tags.get("natural", "")
@@ -132,18 +146,49 @@ static func plan(
 			plants.append(_tree(node.tags, node.id, 0, node.local_pos))
 		elif natural == "shrub":
 			plants.append(_shrub(node.id, 0, node.local_pos))
+	# A forest ring that is also part of a forest multipolygon is planted once,
+	# with the relation, which knows its holes.
+	var in_forest_relation := {}
+	for rel: OSMParser.OSMRelation in relations:
+		if PolygonUtils.is_forest(rel.tags):
+			for member: Dictionary in rel.members:
+				if member["type"] == "way":
+					in_forest_relation[member["ref"]] = true
 	for way: OSMParser.OSMWay in ways:
 		if is_tree_row(way):
 			_plant_row(way, way_nodes, clip_rect, plants)
 		elif way.tags.get("natural", "") == "shrubbery" \
 				and OSMWayHandler.is_closed_way(way):
 			_plant_bed(way, way_nodes, clip_rect, plants)
+		elif PolygonUtils.is_forest(way.tags) and OSMWayHandler.is_closed_way(way) \
+				and not in_forest_relation.has(way.id):
+			_plant_forest(way.id, way.tags, [way], [], way_nodes, clip_rect, plants)
+	for rel: OSMParser.OSMRelation in relations:
+		if PolygonUtils.is_forest(rel.tags) and rel.tags.get("type", "") == "multipolygon":
+			var outers: Array = []
+			var inners: Array = []
+			for member: Dictionary in rel.members:
+				if member["type"] != "way" or not way_index.has(member["ref"]):
+					continue
+				if member["role"] == "outer":
+					outers.append(way_index[member["ref"]])
+				elif member["role"] == "inner":
+					inners.append(way_index[member["ref"]])
+			_plant_forest(rel.id, rel.tags, outers, inners, way_nodes, clip_rect, plants)
 	if plants.is_empty():
 		return plants
 
 	var index := _index_roads(roads, road_nodes, pins)
 	var kept: Array[Plant] = []
 	for plant: Plant in plants:
+		if plant.forest:
+			if _road_overlap(Vector2(plant.position.x, plant.position.z),
+					FOREST_ROAD_CLEARANCE, index) > 0.0:
+				continue
+			if hp != null and hp.is_ready():
+				plant.position.y = hp.sample_mesh_height(plant.position.x, plant.position.z)
+			kept.append(plant)
+			continue
 		var clearance := TREE_KERB_CLEARANCE if plant.trunk_radius > 0.0 \
 			else SHRUB_KERB_CLEARANCE
 		var p: Variant = _clear_of_roads(plant.position, clearance, index)
@@ -253,6 +298,47 @@ static func _plant_bed(
 		plants.append(_shrub(way.id, i, p))
 
 
+## Scatter trees over a forest's outer rings, skipping its inner ones (clearings,
+## lakes). The species follow the area's leaf_type.
+static func _plant_forest(
+		id: int, tags: Dictionary, outers: Array, inners: Array,
+		way_nodes: Dictionary, clip_rect: Array, plants: Array[Plant]) -> void:
+	var holes: Array[PackedVector2Array] = []
+	for inner: OSMParser.OSMWay in inners:
+		var ring := PackedVector2Array()
+		for p: Vector3 in PolygonUtils.way_to_points(inner.node_ids, way_nodes):
+			ring.append(Vector2(p.x, p.z))
+		if ring.size() >= 3:
+			holes.append(ring)
+	var pool := FOREST_MIXED
+	match str(tags.get("leaf_type", "")):
+		"needleleaved":
+			pool = NEEDLELEAVED
+		"broadleaved":
+			pool = FOREST_BROADLEAVED
+	var clip: Variant = clip_rect if clip_rect.size() >= 4 else null
+	var n := 0
+	for outer: OSMParser.OSMWay in outers:
+		var points := PolygonUtils.way_to_points(outer.node_ids, way_nodes)
+		if points.size() < 4:
+			continue
+		for p: Vector3 in PolygonUtils._scatter_points_in_polygon(
+				points, null, FOREST_DENSITY, clip):
+			n += 1
+			var in_hole := false
+			for hole: PackedVector2Array in holes:
+				if Geometry2D.is_point_in_polygon(Vector2(p.x, p.z), hole):
+					in_hole = true
+					break
+			if in_hole:
+				continue
+			p.y = points[0].y
+			var plant := _plant(pool[_hash(id, n) % pool.size()], id, n, p)
+			plant.trunk_radius = 0.0
+			plant.forest = true
+			plants.append(plant)
+
+
 static func _in_rect(p: Vector3, rect: Array) -> bool:
 	if rect.size() < 4:
 		return true
@@ -289,26 +375,35 @@ static func _index_roads(
 static func _clear_of_roads(pos: Vector3, clearance: float, index: Dictionary) -> Variant:
 	var p := Vector2(pos.x, pos.z)
 	for _push: int in range(MAX_PUSHES + 1):
-		var worst := 0.0
-		var out := Vector2.ZERO
-		var cell := Vector2i(floori(p.x / _ROAD_CELL), floori(p.y / _ROAD_CELL))
-		for seg: Array in index.get(cell, []):
-			var a: Vector2 = seg[0]
-			var b: Vector2 = seg[1]
-			var reach: float = float(seg[2]) + clearance
-			var q := Geometry2D.get_closest_point_to_segment(p, a, b)
-			var d := p.distance_to(q)
-			if reach - d <= worst:
-				continue
-			worst = reach - d
+		var out := [Vector2.ZERO]
+		if _road_overlap(p, clearance, index, out) <= 0.0:
+			return Vector3(p.x, pos.y, p.y)
+		p += out[0] * 1.001
+	return null
+
+
+## How far a point lies inside the nearest carriageway grown by `clearance`
+## (0 when clear). When `out` is given, its first element is set to the
+## shortest move that clears that carriageway.
+static func _road_overlap(
+		p: Vector2, clearance: float, index: Dictionary, out: Array = []) -> float:
+	var worst := 0.0
+	var cell := Vector2i(floori(p.x / _ROAD_CELL), floori(p.y / _ROAD_CELL))
+	for seg: Array in index.get(cell, []):
+		var a: Vector2 = seg[0]
+		var b: Vector2 = seg[1]
+		var reach: float = float(seg[2]) + clearance
+		var q := Geometry2D.get_closest_point_to_segment(p, a, b)
+		var d := p.distance_to(q)
+		if reach - d <= worst:
+			continue
+		worst = reach - d
+		if not out.is_empty():
 			var away := p - q
 			if away.length() < 0.001:
 				away = (b - a).orthogonal()
-			out = q + away.normalized() * reach - p
-		if worst <= 0.0:
-			return Vector3(p.x, pos.y, p.y)
-		p += out * 1.001
-	return null
+			out[0] = q + away.normalized() * reach - p
+	return worst
 
 
 ## Metres from an OSM height value ("12", "12 m", "40'", "40 ft"); 0 if unknown.
@@ -334,7 +429,11 @@ static func build(plants: Array) -> Node3D:
 	if plants.is_empty():
 		return null
 	var by_model := {}
+	var forest: Array = []
 	for plant: Plant in plants:
+		if plant.forest:
+			forest.append(plant)
+			continue
 		if not by_model.has(plant.model):
 			by_model[plant.model] = []
 		by_model[plant.model].append(plant)
@@ -367,6 +466,9 @@ static func build(plants: Array) -> Node3D:
 		root.add_child(trunks)
 	else:
 		trunks.free()
+	var woods := ForestTrees.build(ForestTrees.layout(forest))
+	if woods != null:
+		root.add_child(woods)
 	if root.get_child_count() == 0:
 		root.free()
 		return null
@@ -390,6 +492,11 @@ static func _trunk(plant: Plant, s: float) -> CollisionShape3D:
 	col.shape = shape
 	col.position = plant.position + Vector3.UP * shape.height * 0.5
 	return col
+
+
+## The mesh of a model scene, or null if it has none.
+static func model_mesh(path: String) -> Mesh:
+	return _model(path).get("mesh", null)
 
 
 static func _model(path: String) -> Dictionary:

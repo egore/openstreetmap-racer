@@ -427,7 +427,7 @@ This repository uses two licenses:
 | What | License |
 |---|---|
 | Source code: `scripts/`, `tools/`, `tests/`, shaders, scenes (`*.tscn`), project and export config, documentation | [Apache-2.0](LICENSE) |
-| Creative assets I made: `scenes/models/*.blend`, `logo.svg`, `assets/ui/*.svg`, `docs/screenshot.png`, `data/map.osm`, the two music tracks in `sounds/` | [CC BY-NC 4.0](LICENSE-ASSETS) |
+| Creative assets I made: `scenes/models/*.blend` (and the tree impostors rendered from them in `assets/vegetation/`), `logo.svg`, `assets/ui/*.svg`, `docs/screenshot.png`, `data/map.osm`, the two music tracks in `sounds/` | [CC BY-NC 4.0](LICENSE-ASSETS) |
 | Sound effects from Freesound | Their original licenses: CC0 for `car_engine.mp3`, `dirt_driving.ogg` and `tire_screech.wav`; CC BY-NC 4.0 for `impact.wav` (see [`sounds/SOURCES.md`](sounds/SOURCES.md)) |
 | Barlow fonts | [SIL OFL 1.1](assets/ui/fonts/OFL.txt) |
 | OpenStreetMap data | [ODbL 1.0](https://www.openstreetmap.org/copyright), (c) OpenStreetMap contributors |

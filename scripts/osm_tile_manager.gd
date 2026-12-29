@@ -109,7 +109,7 @@ var _feature_queue: Array:
 ## payload fields carry exactly what that builder needs. Kept as a tiny data
 ## holder so the drain loop stays a simple dispatch.
 class FeatureWork extends RefCounted:
-	enum Kind { WAY, BUILDING_PART, ASSETS, RELATION, JUNCTION, VEGETATION }
+	enum Kind { WAY, BUILDING_PART, ASSETS, RELATION, JUNCTION, VEGETATION, FOREST }
 	var kind: int
 	var tile_key: Vector2i
 	var tile_root: Node3D                 # parent to add the built node under
@@ -118,6 +118,7 @@ class FeatureWork extends RefCounted:
 	var relation: OSMParser.OSMRelation = null  # RELATION
 	var nodes: Array = []                 # ASSETS
 	var plants: Array = []                # VEGETATION
+	var forest: ForestTrees.Layout = null # FOREST
 	var ctx: OSMTileContext = null        # WAY (handler dispatch context)
 	## JUNCTION: the solved intersection to build a cap for.
 	var junction: RoadJunctionSolverScript.Junction = null
@@ -186,8 +187,9 @@ func _ready() -> void:
 ## Junction solving is pure computation over OSM data (no scene tree), so it
 ## belongs here in the worker-thread parse phase rather than in the main-thread
 ## instancing phase where it would eat the frame budget. The solved network is
-## attached to the bucket for _instance_tile to hand to the way builder. Street
-## trees are planned here too, since keeping them off the roads needs the halo.
+## attached to the bucket for _instance_tile to hand to the way builder. Trees
+## are planned here too: keeping them off the roads needs the halo, and a
+## forest's scatter is too slow for the frame.
 ##
 ## The halo (this tile plus its eight neighbours) is what makes tiles agree on
 ## where to cut a street that crosses their shared border — see
@@ -197,11 +199,13 @@ func _parse_tile_with_junctions(tkey: Vector2i) -> Variant:
 	if bucket.is_empty():
 		return bucket
 	bucket["road_network"] = _solve_tile_junctions(tkey, bucket)
-	bucket["vegetation"] = _plan_tile_vegetation(tkey, bucket)
+	_plan_tile_vegetation(tkey, bucket)
 	return bucket
 
 
-func _plan_tile_vegetation(tkey: Vector2i, bucket: Dictionary) -> Array:
+## Plan a tile's trees and shrubs into bucket["vegetation"] (street plants) and
+## bucket["forest"] (laid out here too, as it's thousands of trees).
+func _plan_tile_vegetation(tkey: Vector2i, bucket: Dictionary) -> void:
 	var osm_data: OSMParser.OSMData = bucket["osm_data"]
 	var network: RoadNetworkContextScript = bucket.get("road_network", null)
 	var halo := _tile_source.collect_road_halo(tkey)
@@ -210,10 +214,20 @@ func _plan_tile_vegetation(tkey: Vector2i, bucket: Dictionary) -> Array:
 	if roads.is_empty():
 		roads = bucket["ways"]
 		road_nodes = osm_data.nodes
-	return OSMVegetationPlacer.plan(
+	var plants := OSMVegetationPlacer.plan(
 		bucket["nodes"], bucket["ways"], osm_data.nodes, roads, road_nodes,
 		network.junction_nodes if network != null else {},
-		_tile_clip_rect(tkey), osm_data.height_provider)
+		_tile_clip_rect(tkey), osm_data.height_provider,
+		bucket["relations"], osm_data.ways)
+	var street: Array = []
+	var forest: Array = []
+	for plant: OSMVegetationPlacer.Plant in plants:
+		if plant.forest:
+			forest.append(plant)
+		else:
+			street.append(plant)
+	bucket["vegetation"] = street
+	bucket["forest"] = ForestTrees.layout(forest)
 
 
 ## Solve the road junctions relevant to one tile. Returns null when the tile has
@@ -307,6 +321,8 @@ func _process(_delta: float) -> void:
 	var camera := get_viewport().get_camera_3d()
 	if camera == null:
 		return
+	RenderingServer.global_shader_parameter_set(
+		"vegetation_camera", camera.global_position)
 
 	var cam_tile := _pos_to_tile(camera.global_position)
 	if cam_tile == _current_tile:
@@ -372,7 +388,7 @@ func _load_tile(tkey: Vector2i) -> void:
 	var bucket := _tile_source.load_tile(tkey)
 	if not bucket.is_empty():
 		bucket["road_network"] = _solve_tile_junctions(tkey, bucket)
-		bucket["vegetation"] = _plan_tile_vegetation(tkey, bucket)
+		_plan_tile_vegetation(tkey, bucket)
 	_instance_tile(tkey, bucket)
 
 ## Instance a parsed tile bucket into the scene tree. MAIN THREAD ONLY (creates
@@ -498,6 +514,15 @@ func _plan_tile_features(
 		v.osm_data = osm_data
 		v.plants = plants
 		items.append(v)
+	var forest: ForestTrees.Layout = bucket.get("forest", null)
+	if forest != null:
+		var f := FeatureWork.new()
+		f.kind = FeatureWork.Kind.FOREST
+		f.tile_key = tkey
+		f.tile_root = tile_root
+		f.osm_data = osm_data
+		f.forest = forest
+		items.append(f)
 
 	# Intersection caps for the junctions THIS tile owns. Queued after the ways
 	# so a cap is built once its arms exist, and skipped entirely when the tile
@@ -579,6 +604,11 @@ func _build_feature(item: FeatureWork) -> void:
 			if plants_root != null:
 				item.tile_root.add_child(plants_root)
 				built = plants_root
+		FeatureWork.Kind.FOREST:
+			var forest_root := ForestTrees.build(item.forest)
+			if forest_root != null:
+				item.tile_root.add_child(forest_root)
+				built = forest_root
 		FeatureWork.Kind.JUNCTION:
 			var jnode := _junction_builder.build_junction(
 				item.junction, item.sidewalks)
@@ -619,6 +649,8 @@ func _feature_desc(item: FeatureWork) -> String:
 			return "assets(%d nodes)" % item.nodes.size()
 		FeatureWork.Kind.VEGETATION:
 			return "vegetation(%d plants)" % item.plants.size()
+		FeatureWork.Kind.FOREST:
+			return "forest(%d trees)" % item.forest.count
 		FeatureWork.Kind.RELATION:
 			return "relation %d %s" % [item.relation.id, item.relation.tags]
 	return "unknown"

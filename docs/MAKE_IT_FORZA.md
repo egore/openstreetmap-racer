@@ -95,7 +95,7 @@ Runs on its own CanvasLayer beneath the HUD, so the instruments stay crisp.
 Toggleable from the pause menu (as are the driver aids, Forza-style).
 
 ### Still open
-- ↔️ **Better trees / vegetation** — street trees (`natural=tree`, `tree_row`) and shrubs (`natural=shrub`, `shrubbery`) use real-scale oak, birch, poplar, pine and bush models (`osm_vegetation_placer.gd`), one MultiMesh per model per tile, with trunk colliders. Forests and scrub are still lollipops and balls: at hundreds of plants per hectare they need billboard/LOD trees.
+- ✅ **Better trees / vegetation** — street trees (`natural=tree`, `tree_row`) and shrubs (`natural=shrub`, `shrubbery`) use real-scale oak, birch, poplar, pine and bush models (`osm_vegetation_placer.gd`) with trunk colliders. Forests draw every tree as an 8-view impostor baked in Blender (`tools/bake_tree_impostors.py`), lit live through baked normals, with the full models only within ~40 m (`forest_trees.gd`). Scrub is still balls.
 - ↔️ **Reflection probes** in dense areas — SSR only reflects on-screen geometry; probes would give off-screen local reflections.
 - ↔️ **Real 3D crosswalk/lane geometry** — currently shader bands; modelled geometry remains an option if the shader bands ever look flat under grazing angles.
 - ↔️ **Race structure** — checkpoints, lap timing and persistent best times. The

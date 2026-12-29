@@ -190,3 +190,125 @@ func test_a_tagged_height_scales_the_tree() -> void:
 		.is_equal_approx(Placer.TRUNK_HEIGHT * Placer.scale_for(plants[0]), 0.001)
 	assert_float((trunk.shape as CylinderShape3D).height) \
 		.is_greater(Placer.TRUNK_HEIGHT)
+
+
+# ─── Forests ─────────────────────────────────────────────────────────────────
+
+func _square(first_id: int, x0: float, z0: float, side: float) -> Dictionary:
+	return {
+		first_id: _node(first_id, x0, z0),
+		first_id + 1: _node(first_id + 1, x0 + side, z0),
+		first_id + 2: _node(first_id + 2, x0 + side, z0 + side),
+		first_id + 3: _node(first_id + 3, x0, z0 + side),
+	}
+
+
+func _ring(id: int, first_id: int, tags: Dictionary) -> OSMParser.OSMWay:
+	return _way(id, [first_id, first_id + 1, first_id + 2, first_id + 3, first_id], tags)
+
+
+func test_a_forest_is_planted_without_colliders() -> void:
+	var nodes := _square(1, 0, 0, 60)
+	var wood := _ring(5, 1, {"natural": "wood", "leaf_type": "needleleaved"})
+	var plants := _plan([], [wood], nodes)
+	# 3600 m² at one tree per 20 m².
+	assert_int(plants.size()).is_between(140, 220)
+	for plant: Placer.Plant in plants:
+		assert_bool(plant.forest).is_true()
+		assert_float(plant.trunk_radius).is_equal(0.0)
+		assert_str(_species(plant)).is_equal("pine")
+
+
+func test_a_road_through_a_forest_has_no_trees_on_it() -> void:
+	var nodes := _square(1, 0, -30, 60)
+	var street := _street()
+	nodes.merge(street[1])
+	var half := RoadProfile.width_for(street[0][0]) * 0.5
+	var wood := _ring(5, 1, {"landuse": "forest"})
+	var plants := _plan([], [wood], nodes, street[0], street[1])
+	assert_int(plants.size()).is_greater(100)
+	for plant: Placer.Plant in plants:
+		assert_float(absf(plant.position.z)) \
+			.is_greater_equal(half + Placer.FOREST_ROAD_CLEARANCE)
+
+
+func test_a_forest_multipolygon_leaves_its_clearing_empty() -> void:
+	var nodes := _square(1, 0, 0, 80)
+	nodes.merge(_square(11, 20, 20, 40))
+	var outer := _ring(5, 1, {})
+	var inner := _ring(6, 11, {})
+	var rel := OSMParser.OSMRelation.new()
+	rel.id = 9
+	rel.tags = {"type": "multipolygon", "landuse": "forest"}
+	rel.members = [
+		{"type": "way", "ref": 5, "role": "outer"},
+		{"type": "way", "ref": 6, "role": "inner"},
+	]
+	var plants := Placer.plan([], [outer, inner], nodes, [], {}, {}, [], null,
+		[rel], {5: outer, 6: inner})
+	assert_int(plants.size()).is_greater(150)
+	for plant: Placer.Plant in plants:
+		var p := plant.position
+		assert_bool(p.x > 20 and p.x < 60 and p.z > 20 and p.z < 60) \
+			.override_failure_message("tree at (%.1f, %.1f) in the clearing" % [p.x, p.z]) \
+			.is_false()
+
+
+func test_a_forest_ring_in_a_forest_relation_is_planted_once() -> void:
+	var nodes := _square(1, 0, 0, 60)
+	var ring := _ring(5, 1, {"landuse": "forest"})
+	var rel := OSMParser.OSMRelation.new()
+	rel.id = 9
+	rel.tags = {"type": "multipolygon", "landuse": "forest"}
+	rel.members = [{"type": "way", "ref": 5, "role": "outer"}]
+	var alone := _plan([], [ring], nodes)
+	var both := Placer.plan([], [ring], nodes, [], {}, {}, [], null, [rel], {5: ring})
+	assert_int(both.size()).is_equal(alone.size())
+
+
+func test_every_tree_model_has_an_impostor() -> void:
+	for species: String in Placer.SPECIES:
+		if species == "shrub":
+			continue
+		for model: String in Placer.SPECIES[species]["models"]:
+			assert_int(ForestTrees.row_of(model)) \
+				.override_failure_message("%s has no impostor" % model) \
+				.is_greater_equal(0)
+
+
+func test_impostor_frames_match_the_models() -> void:
+	# A model changed without re-running tools/bake_tree_impostors.py would
+	# draw its impostor at the wrong size.
+	var info: Resource = load(ForestTrees.ATLAS_INFO)
+	var models: PackedStringArray = info.get_meta("models")
+	var frames: PackedFloat32Array = info.get_meta("frame")
+	for i: int in range(models.size()):
+		var mesh := Placer.model_mesh(models[i])
+		var radius := 0.0
+		var height := 0.0
+		for s: int in range(mesh.get_surface_count()):
+			for v: Vector3 in mesh.surface_get_arrays(s)[Mesh.ARRAY_VERTEX] as PackedVector3Array:
+				radius = maxf(radius, Vector2(v.x, v.z).length())
+				height = maxf(height, v.y)
+		assert_float(frames[i]).override_failure_message(models[i]) \
+			.is_equal_approx(maxf(2.0 * radius, height) * 1.06, 0.02)
+
+
+func test_forest_build_has_one_impostor_batch_and_near_chunks() -> void:
+	var nodes := _square(1, 0, 0, 100)
+	var plants := _plan([], [_ring(5, 1, {"natural": "wood"})], nodes)
+	var root := auto_free(Placer.build(plants)) as Node3D
+	var forest := root.get_node("Forest")
+	var impostors := 0
+	var near := 0
+	for child in forest.get_children():
+		var mmi := child as MultiMeshInstance3D
+		if mmi.name.begins_with("Impostors"):
+			impostors += 1
+			assert_int(mmi.multimesh.instance_count).is_equal(plants.size())
+		else:
+			assert_float(mmi.visibility_range_end).is_greater(ForestTrees.NEAR_FADE_END)
+			near += mmi.multimesh.instance_count
+	assert_int(impostors).is_equal(1)
+	assert_int(near).is_equal(plants.size())
+	assert_object(root.get_node_or_null("TreeTrunks")).is_null()
