@@ -248,3 +248,25 @@ func test_synchronous_load_builds_features_inline() -> void:
 			queued_for_tile += 1
 	assert_int(queued_for_tile) \
 		.override_failure_message("sync load did not defer features").is_equal(0)
+
+
+func test_tiles_ahead_of_the_camera_are_requested_first() -> void:
+	var order := OSMTileManager.tiles_by_heading(Vector2i(10, 10), 2, Vector2(1, 0))
+	assert_int(order.size()).is_equal(25)
+	assert_object(order[0]).override_failure_message("the camera's own tile first") \
+		.is_equal(Vector2i(10, 10))
+	assert_object(order[1]).override_failure_message("then the one ahead") \
+		.is_equal(Vector2i(11, 10))
+	assert_bool(order.find(Vector2i(12, 10)) < order.find(Vector2i(9, 10))) \
+		.override_failure_message("two tiles ahead before one behind").is_true()
+	for i: int in range(20, 25):
+		assert_int(order[i].x).override_failure_message("the row two behind comes last") \
+			.is_equal(8)
+
+
+func test_without_a_heading_tiles_are_requested_nearest_first() -> void:
+	var order := OSMTileManager.tiles_by_heading(Vector2i.ZERO, 1, Vector2.ZERO)
+	assert_object(order[0]).is_equal(Vector2i.ZERO)
+	for i: int in range(1, 5):
+		assert_int(absi(order[i].x) + absi(order[i].y)) \
+			.override_failure_message("edge neighbours before corners").is_equal(1)

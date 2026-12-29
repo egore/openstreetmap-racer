@@ -47,6 +47,10 @@ signal tile_unloaded(tile_key: Vector2i)
 @export var tile_size: float = 200.0  # meters per tile edge (disk cache overrides)
 @export var load_radius: int = 2      # tiles in each direction to keep loaded
 @export var unload_radius: int = 3    # tiles beyond this are freed
+## How strongly tiles ahead of the camera are requested before the rest (see
+## tiles_by_heading): 0 is strictly nearest first; below 1 the camera's own tile
+## still comes first and a tile two ahead ranks with a neighbour to the side.
+const HEADING_PRIORITY := 0.5
 ## Max wall-clock time (milliseconds) spent instancing streamed tiles into the
 ## scene tree per frame. Parsing happens off-thread; instancing must stay on the
 ## main thread (Godot's scene tree is not thread-safe), so it's spread across
@@ -358,11 +362,16 @@ func _process(_delta: float) -> void:
 ## needed tile is handed to a WorkerThreadPool parse task (see _request_tile);
 ## instancing happens later in _process under the frame budget.
 func _update_tiles() -> void:
-	# Request tiles within radius (async parse; instanced later).
-	for dx: int in range(-load_radius, load_radius + 1):
-		for dz: int in range(-load_radius, load_radius + 1):
-			var tkey := Vector2i(_current_tile.x + dx, _current_tile.y + dz)
-			_request_tile(tkey)
+	# Request tiles within radius (async parse; instanced later), the ones the
+	# camera looks towards first, so streaming catches up where the car is going
+	# rather than where it has been.
+	var heading := Vector2.ZERO
+	var camera := get_viewport().get_camera_3d()
+	if camera != null:
+		var forward := -camera.global_transform.basis.z
+		heading = Vector2(forward.x, forward.z)
+	for tkey: Vector2i in tiles_by_heading(_current_tile, load_radius, heading):
+		_request_tile(tkey)
 
 	# Unload tiles outside unload_radius
 	var to_unload: Array[Vector2i] = []
@@ -373,6 +382,26 @@ func _update_tiles() -> void:
 
 	for tkey: Vector2i in to_unload:
 		_unload_tile(tkey)
+
+## The tiles within `radius` of `center`, in the order to request them: nearest
+## first, with tiles in the `heading` direction (XZ, any length; zero for none)
+## pulled forward by HEADING_PRIORITY tiles per tile of offset along it.
+static func tiles_by_heading(center: Vector2i, radius: int, heading: Vector2) -> Array[Vector2i]:
+	var dir := heading.normalized() if heading.length() > 0.1 else Vector2.ZERO
+	var tiles: Array[Vector2i] = []
+	for dx: int in range(-radius, radius + 1):
+		for dz: int in range(-radius, radius + 1):
+			tiles.append(Vector2i(center.x + dx, center.y + dz))
+	var rank := func(tkey: Vector2i) -> float:
+		var offset := Vector2(tkey - center)
+		return offset.length() - offset.dot(dir) * HEADING_PRIORITY
+	tiles.sort_custom(func(a: Vector2i, b: Vector2i) -> bool:
+		var ra: float = rank.call(a)
+		var rb: float = rank.call(b)
+		if not is_equal_approx(ra, rb):
+			return ra < rb
+		return a.y < b.y or (a.y == b.y and a.x < b.x))
+	return tiles
 
 ## Ask the streaming pipeline to (asynchronously) load a tile. Thin forwarder:
 ## the manager decides WHICH tiles to request (see _update_tiles); the pipeline
