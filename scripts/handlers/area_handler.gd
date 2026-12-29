@@ -27,6 +27,9 @@ func handler_name() -> String:
 
 
 static func is_area(way: OSMParser.OSMWay) -> bool:
+	# A tree row is a line of trees, planted by OSMVegetationPlacer.
+	if OSMVegetationPlacer.is_tree_row(way):
+		return false
 	if way.tags.has("landuse") or way.tags.has("natural") or way.tags.has("leisure"):
 		return true
 	# Closed amenity/shop/power/area:highway/man_made/tourism/playground rings
