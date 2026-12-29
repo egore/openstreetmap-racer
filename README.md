@@ -7,6 +7,9 @@ brick/roof/grass materials, depth of field, and toggleable wet-road weather.
 
 ![Screenshot](docs/screenshot.png)
 
+To retake it, run `godot --path . --resolution 1280x720 -s tools/readme_screenshot.gd`
+(it needs a window, not `--headless`).
+
 ## How It Works
 
 ### Architecture
