@@ -6,9 +6,11 @@ extends RefCounted
 ##
 ## OSM stores a road as straight segments between nodes. Drawn literally, every
 ## node is a kink, and a corner mapped with a single node turns on the spot.
-## Here every interior bend is rounded off with a quadratic Bézier that leaves
-## the incoming segment and joins the outgoing one tangentially, with the node
-## as its control point.
+## Here every interior bend is rounded off with a circular arc that leaves the
+## incoming segment and joins the outgoing one tangentially. An arc turns at a
+## constant rate, so a car holds one steering angle through it; a quadratic
+## Bézier between the same two points would be 1/cos(turn / 2) times tighter at
+## its apex (41% on a right angle), and traffic would brake for that.
 ##
 ## The curve cuts INSIDE the corner rather than passing through the node. That
 ## is deliberate: a mapper puts the node on the corner, and the real road turns
@@ -141,13 +143,18 @@ static func _bend(before: Vector3, node: Vector3, after: Vector3) -> PackedVecto
 	if turn < MIN_TURN or turn > PI - 0.01:
 		return PackedVector3Array()
 
-	# The legs run along each segment from the node to where the bend starts and
+	# The legs run along each segment from the node to where the arc starts and
 	# ends. Half a segment at most, so two neighbouring bends can meet but never
-	# overlap. The bend's middle sits leg * sin(turn / 2) / 2 from the node.
+	# overlap. The arc's middle sits leg * tan(turn / 4) from the node.
 	var leg := minf(TARGET_RADIUS * tan(turn * 0.5), 0.5 * minf(len_in, len_out))
-	leg = minf(leg, 2.0 * MAX_DEVIATION / sin(turn * 0.5))
+	leg = minf(leg, MAX_DEVIATION / tan(turn * 0.25))
 	var start := node.lerp(before, leg / len_in)
 	var finish := node.lerp(after, leg / len_out)
+	var signed_turn := incoming.angle_to(outgoing)
+	var radius := leg / tan(turn * 0.5)
+	var from := Vector2(start.x, start.z)
+	var centre := from + incoming.normalized().rotated(signf(signed_turn) * PI * 0.5) * radius
+	var spoke := from - centre
 	var steps := maxi(2, ceili(turn / SAMPLE_TURN))
 	if steps % 2 == 1:
 		steps += 1
@@ -155,7 +162,13 @@ static func _bend(before: Vector3, node: Vector3, after: Vector3) -> PackedVecto
 	for s: int in range(steps + 1):
 		var t := float(s) / float(steps)
 		var u := 1.0 - t
-		bend.append(start * (u * u) + node * (2.0 * u * t) + finish * (t * t))
+		var p := centre + spoke.rotated(signed_turn * t)
+		# Height follows the same blend the corner's legs would give.
+		var y := start.y * (u * u) + node.y * (2.0 * u * t) + finish.y * (t * t)
+		bend.append(Vector3(p.x, y, p.y))
+	# Land exactly on the tangent points so the straights join without a seam.
+	bend[0] = start
+	bend[steps] = finish
 	return bend
 
 

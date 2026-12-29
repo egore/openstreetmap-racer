@@ -118,8 +118,14 @@ grass beside it.
 
 Roads used to be the OSM node polyline with mitred edges, so every node was a
 kink and a corner mapped with one node turned on the spot. `RoadCentreline`
-rounds each interior bend with a quadratic Bézier tangent to both segments,
-with the node as control point.
+rounds each interior bend with a circular arc tangent to both segments. An
+arc turns at a constant rate; a Bézier between the same tangent points, as
+first used here, is 1/cos(turn / 2) times tighter at its apex (41% on a right
+angle). The arc also cuts deeper, so `MAX_DEVIATION` shortens its legs; net,
+a single-node right angle's tightest radius went from 3.0 to 3.6 m (2.8 to
+3.6 m between short segments), and gentle bends barely change. The idea came
+from the `feat/cury-roads` experiment, which joined nodes with lines
+and arcs but passed through every node and got too curvy on real data.
 
 - **Inside the corner, not through the node.** openclou's roads are Béziers
   *through* their nodes, which is right when you place the nodes yourself. A

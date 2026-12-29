@@ -57,6 +57,24 @@ func test_a_single_node_corner_is_not_cut_deeper_than_max_deviation() -> void:
 		.is_less_equal(RoadCentreline.MAX_DEVIATION + 0.001)
 
 
+func test_a_bend_is_a_circular_arc() -> void:
+	# REGRESSION guard: a Bézier between the same tangent points is 41% tighter
+	# at the apex of a right angle, and traffic slows for the tightest point.
+	# On an arc every sample is the same distance from one centre.
+	var line := RoadCentreline.of_way(_way([1, 2, 3]), _corner(), {})
+	var bend := line.points.slice(1, line.points.size() - 1)
+	assert_int(bend.size()).is_greater(4)
+	var a := Vector2(bend[0].x, bend[0].z)
+	var b := Vector2(bend[bend.size() - 1].x, bend[bend.size() - 1].z)
+	# The arc leaves the eastbound leg at a and joins the southbound one at b,
+	# so its centre is level with b, straight south of a.
+	var centre := Vector2(a.x, b.y)
+	var radius := centre.distance_to(a)
+	for p: Vector3 in bend:
+		assert_float(Vector2(p.x, p.z).distance_to(centre)) \
+			.is_equal_approx(radius, 0.001)
+
+
 func test_the_curve_leaves_each_segment_without_a_kink() -> void:
 	var line := RoadCentreline.of_way(_way([1, 2, 3]), _corner(), {})
 	var prev := Vector2.ZERO
