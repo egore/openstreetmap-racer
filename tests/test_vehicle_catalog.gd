@@ -180,3 +180,39 @@ func test_selected_cars_keep_their_hubs_and_steer_under_physics() -> void:
 		assert_float(last_up[wheel].dot(wheel.basis.y)).is_less(0.95)
 	for rim: Node3D in rims:
 		assert_bool(rim.basis.is_equal_approx(rims[rim])).is_true()
+
+
+func test_driver_aids_are_on_unless_switched_off() -> void:
+	assert_bool(VehicleCatalog.driver_aids()).override_failure_message("no choice yet -> on") \
+		.is_true()
+	VehicleCatalog.select("japanese_sports_car", false)
+	assert_str(VehicleCatalog.selected_id()).is_equal("japanese_sports_car")
+	assert_bool(VehicleCatalog.driver_aids()).is_false()
+	VehicleCatalog.select("japanese_sports_car")
+	assert_bool(VehicleCatalog.driver_aids()).is_true()
+
+
+func test_the_chosen_car_drives_with_the_chosen_aids() -> void:
+	for with_aids: bool in [false, true]:
+		VehicleCatalog.select("stock", with_aids)
+		var car: CarController = CarFixture.make_car()
+		car.use_selected_vehicle = true
+		add_child(auto_free(car))
+		assert_bool(car.are_driving_assists_enabled()) \
+			.override_failure_message("aids %s as chosen" % ("on" if with_aids else "off")) \
+			.is_equal(with_aids)
+
+
+func test_the_selector_stores_the_aids_choice() -> void:
+	VehicleCatalog.select("stock")
+	var selector: PanelContainer = auto_free(preload("res://scripts/car_selector.gd").new())
+	add_child(selector)
+	selector.open()
+	assert_bool(selector._aids_toggle.button_pressed).is_true()
+	selector._aids_toggle.button_pressed = false
+	selector._select_button.pressed.emit()
+	assert_bool(VehicleCatalog.driver_aids()) \
+		.override_failure_message("DRIVE THIS CAR keeps the switch's state").is_false()
+	selector.open()
+	assert_bool(selector._aids_toggle.button_pressed) \
+		.override_failure_message("reopening shows the stored choice").is_false()

@@ -391,6 +391,10 @@ func _ready() -> void:
 		lights.use_model_lamps(lenses)
 	_setup_wheels()
 	_setup_steering_and_assists()
+	# The player's choice in the car selector wins over the stock tune and the
+	# spec; the pause menu can still flip it for this drive.
+	if use_selected_vehicle:
+		set_driving_assists_enabled(VehicleCatalog.driver_aids())
 	# Pre-compute the gear speed bands from this car's top speed so the very first
 	# gear lookup is cheap and the HUD can show a gear immediately.
 	_transmission.build_for_max_speed(max_speed * 3.6)

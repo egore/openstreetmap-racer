@@ -32,6 +32,7 @@ var _list: ItemList
 var _attrs: Label
 var _status: Label
 var _select_button: Button
+var _aids_toggle: CheckButton
 var _pivot: Node3D
 var _camera: Camera3D
 var _model: Node3D
@@ -51,6 +52,7 @@ func _ready() -> void:
 
 func open() -> void:
 	visible = true
+	_aids_toggle.button_pressed = VehicleCatalog.driver_aids()
 	_auto_rotate = true
 	_show_entry(_index)
 
@@ -193,7 +195,7 @@ func _on_preview_input(event: InputEvent) -> void:
 
 
 func _on_select_pressed() -> void:
-	VehicleCatalog.select(String(_catalog[_index].get("id", "")))
+	VehicleCatalog.select(String(_catalog[_index].get("id", "")), _aids_toggle.button_pressed)
 	visible = false
 
 
@@ -223,6 +225,12 @@ func _build_ui() -> void:
 	_status = InterfaceTheme.label("", 13, InterfaceTheme.ACCENT)
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	left.add_child(_status)
+	# Real cars of the coupes' era had none of these; the player decides.
+	_aids_toggle = CheckButton.new()
+	_aids_toggle.name = "DriverAidsToggle"
+	_aids_toggle.text = "Driving aids (traction control, ABS, stability)"
+	_aids_toggle.button_pressed = VehicleCatalog.driver_aids()
+	left.add_child(_aids_toggle)
 	_select_button = Button.new()
 	_select_button.name = "SelectButton"
 	_select_button.text = "DRIVE THIS CAR"

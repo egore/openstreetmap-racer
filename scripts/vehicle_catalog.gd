@@ -54,12 +54,13 @@ static func find(id: String, path: String = CATALOG_PATH) -> Dictionary:
 
 ## Id of the car the player chose, or "" for the scene's own car.
 static func selected_id() -> String:
-	if not FileAccess.file_exists(selection_path):
-		return ""
-	var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(selection_path))
-	if parsed is Dictionary:
-		return String((parsed as Dictionary).get("id", ""))
-	return ""
+	return String(_read_selection().get("id", ""))
+
+
+## Whether the player drives with the driver aids (traction control, ABS,
+## stability control) on. On unless switched off in the car selector.
+static func driver_aids() -> bool:
+	return bool(_read_selection().get("driver_aids", true))
 
 
 ## The chosen car's entry, or {} for the scene's own car.
@@ -109,13 +110,20 @@ static func _load_rig(path: String) -> Node3D:
 	return model as Node3D
 
 
-## Remember `id` as the player's car.
-static func select(id: String) -> void:
+## Remember `id` as the player's car, driven with or without the driver aids.
+static func select(id: String, with_driver_aids: bool = true) -> void:
 	var file := FileAccess.open(selection_path, FileAccess.WRITE)
 	if file == null:
 		push_warning("VehicleCatalog: cannot write %s" % selection_path)
 		return
-	file.store_string(JSON.stringify({"id": id}))
+	file.store_string(JSON.stringify({"id": id, "driver_aids": with_driver_aids}))
+
+
+static func _read_selection() -> Dictionary:
+	if not FileAccess.file_exists(selection_path):
+		return {}
+	var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(selection_path))
+	return parsed if parsed is Dictionary else {}
 
 
 ## Read an [x, y, z] array as a Vector3, or `fallback` when it is not one.
