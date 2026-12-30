@@ -99,6 +99,18 @@ uniform float transverse_kind[MAX_TRANSVERSE_MARKINGS];
 // teeth) use it — everything else is symmetric about its centre.
 uniform float transverse_facing[MAX_TRANSVERSE_MARKINGS];
 
+// --- Tapers -------------------------------------------------------------------
+// Where a road changes width into its neighbour (a lane added or dropped) the
+// carriageway flares along an S-curve over the first/last few metres of the way;
+// see RoadTransition, whose geometry this mirrors. Each taper is described by
+//   _a = (length, width of the narrow neighbour, its lane count, its divider)
+//   _b = (lanes added on the left, lanes added on the right, 0, 0)
+// A length of 0 means the road keeps its width to that end.
+uniform vec4 taper_start_a = vec4(0.0);
+uniform vec4 taper_start_b = vec4(0.0);
+uniform vec4 taper_end_a = vec4(0.0);
+uniform vec4 taper_end_b = vec4(0.0);
+
 // World-space XZ position of the fragment, passed from the vertex stage.
 varying vec3 world_pos;
 
@@ -203,6 +215,39 @@ float transverse_coverage(
 		return shark_teeth_coverage(
 			centre, facing, along, across, span, along_aa, across_aa) * edge;
 	}
+}
+
+// Progress through a taper (0 = as narrow as the neighbour, 1 = full width) at
+// `along` metres from the start of the way, and the taper that applies. The
+// smoothstep is RoadTransition.smooth().
+float taper_progress(float along, out vec4 ta, out vec4 tb) {
+	ta = vec4(0.0);
+	tb = vec4(0.0);
+	if (taper_start_a.x > 0.01 && along < taper_start_a.x) {
+		ta = taper_start_a;
+		tb = taper_start_b;
+		return smoothstep(0.0, 1.0, along / ta.x);
+	}
+	float to_end = road_length - along;
+	if (taper_end_a.x > 0.01 && road_length > 0.01 && to_end < taper_end_a.x) {
+		ta = taper_end_a;
+		tb = taper_end_b;
+		return smoothstep(0.0, 1.0, to_end / ta.x);
+	}
+	return 1.0;
+}
+
+// Position (metres across, from the centreline) of lane boundary `k` of a road
+// `lanes` wide with half-width `half_w`. Boundaries 0 and `lanes` are the edge
+// lines, drawn just inside the kerb; the rest are evenly spaced.
+float boundary_position(int k, int lanes, float half_w, float inset) {
+	if (k <= 0) {
+		return -(half_w - inset);
+	}
+	if (k >= lanes) {
+		return half_w - inset;
+	}
+	return -half_w + float(k) * (2.0 * half_w) / float(lanes);
 }
 
 // --- Value noise (cheap, tileable-free in world space) ----------------------
@@ -317,11 +362,22 @@ void fragment() {
 	NORMAL_MAP = n * 0.5 + 0.5;
 	NORMAL_MAP_DEPTH = 1.0;
 
+	// Where along a taper we are decides how wide the carriageway is here, so
+	// every marking below is placed against the LOCAL half-width. UV.y is the
+	// fraction across that local width.
+	vec4 taper_a;
+	vec4 taper_b;
+	float taper_s = taper_progress(UV.x, taper_a, taper_b);
+	bool tapered = taper_a.x > 0.01;
+	float body_half_w = road_width * 0.5;
+	float narrow_half_w = tapered ? taper_a.y * 0.5 : body_half_w;
+	float local_half_w = mix(narrow_half_w, body_half_w, taper_s);
+	float local_across = (UV.y - 0.5) * 2.0 * local_half_w;
+
 	// --- Painted lane markings ---------------------------------------------
 	if (markings_enabled > 0.5 && road_width > 0.01) {
 		// Position across the road in metres (0 at centre, ±half_w at edges).
-		float half_w = road_width * 0.5;
-		float across = (UV.y - 0.5) * road_width;   // -half_w .. +half_w
+		float across = local_across;
 		float along = UV.x;                          // metres travelled
 
 		// Antialias width ~= half a screen-projected metre of the across axis.
@@ -330,37 +386,57 @@ void fragment() {
 
 		float paint = 0.0;   // accumulated marking coverage 0..1
 
-		// Outer edge lines: solid, just inside each kerb so they read as the
-		// carriageway boundary rather than sitting on the very edge.
-		float edge_inset = min(half_line + 0.10, half_w);
-		paint = max(paint, line_coverage(across, -(half_w - edge_inset), half_line, aa));
-		paint = max(paint, line_coverage(across,  (half_w - edge_inset), half_line, aa));
-
 		// Dashed cadence along the road (shared by every same-direction divider).
 		float period = max(dash_length + dash_gap, 0.001);
 		float dash_phase = fract(along / period) * period;
 		float dash_aa = fwidth(along) + 0.01;
 		float dash_on = 1.0 - smoothstep(dash_length - dash_aa, dash_length + dash_aa, dash_phase);
 
-		// Lane boundaries are evenly spaced across the carriageway. Boundary i
-		// (1..lane_count-1) sits at the border between lane i-1 and lane i.
-		float lane_w = road_width / max(lane_count, 1.0);
-		int lanes_i = int(lane_count + 0.5);
+		// Lane boundaries 0..lane_count: the two edge lines (solid, just inside
+		// each kerb so they read as the carriageway boundary) and the evenly
+		// spaced dividers between them.
+		float edge_inset = min(half_line + 0.10, narrow_half_w);
+		int lanes_i = max(int(lane_count + 0.5), 1);
 		int div_i = int(floor(divider_index + 0.5));
 		bool two_way = one_way < 0.5 && div_i > 0 && div_i < lanes_i;
 
-		for (int i = 1; i < lanes_i; i++) {
-			float center = -half_w + float(i) * lane_w;
-			float cov = line_coverage(across, center, half_line, aa);
+		// Through a taper the lines of the narrow neighbour slide to their place
+		// in the full-width layout. Lane k of the neighbour is lane k + added-left
+		// here; a line with no counterpart (the edge of a lane that is being
+		// added) starts out on the neighbour's edge line and opens away from it.
+		int narrow_lanes = tapered ? max(int(taper_a.z + 0.5), 1) : lanes_i;
+		int narrow_div = tapered ? int(floor(taper_a.w + 0.5)) : -1;
+		int added_left = tapered ? int(taper_b.x + 0.5) : 0;
+
+		for (int j = 0; j <= lanes_i; j++) {
+			float pos = boundary_position(j, lanes_i, body_half_w, edge_inset);
+			bool edge_line = (j == 0 || j == lanes_i);
+			bool dir_line = two_way && j == div_i;
+			if (tapered) {
+				int k = j - added_left;
+				float narrow_pos = boundary_position(
+					clamp(k, 0, narrow_lanes), narrow_lanes, narrow_half_w, edge_inset);
+				pos = mix(narrow_pos, pos, taper_s);
+				if (taper_s < 0.5) {
+					// The marking keeps the neighbour's meaning until half way:
+					// its edge line turns into a dashed divider only once the
+					// new lane is wide enough to drive in.
+					edge_line = (k <= 0 || k >= narrow_lanes);
+					dir_line = (narrow_div > 0 && k == narrow_div);
+				}
+			}
+			float cov = line_coverage(across, pos, half_line, aa);
 			if (cov <= 0.0) {
 				continue;
 			}
-			if (two_way && i == div_i) {
+			if (edge_line) {
+				paint = max(paint, cov);
+			} else if (dir_line) {
 				// Direction divider: solid centre line (double look via a small
 				// twin stroke) — always painted, never dashed.
 				float dbl = max(
-					line_coverage(across, center - half_line * 1.6, half_line * 0.7, aa),
-					line_coverage(across, center + half_line * 1.6, half_line * 0.7, aa));
+					line_coverage(across, pos - half_line * 1.6, half_line * 0.7, aa),
+					line_coverage(across, pos + half_line * 1.6, half_line * 0.7, aa));
 				paint = max(paint, dbl);
 			} else {
 				// Same-direction lane divider: dashed.
@@ -387,8 +463,8 @@ void fragment() {
 	// drawn from OSM nodes on the way and should appear even on undivided roads
 	// that carry no lane lines, as long as the carriageway width is known.
 	if (transverse_count > 0 && road_width > 0.01) {
-		float half_w = road_width * 0.5;
-		float across = (UV.y - 0.5) * road_width;
+		float half_w = local_half_w;
+		float across = local_across;
 		float along = UV.x;
 		float across_aa = fwidth(across) * 0.75 + 0.0005;
 		float along_aa = fwidth(along) * 0.75 + 0.0005;

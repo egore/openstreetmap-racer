@@ -33,6 +33,7 @@ const RoadNetworkContextScript := preload("res://scripts/road_network_context.gd
 const RoadJunctionSolverScript := preload("res://scripts/road_junction_solver.gd")
 const RoadCentrelineScript := preload("res://scripts/road_centreline.gd")
 const RoadElevationScript := preload("res://scripts/road_elevation.gd")
+const RoadTransitionScript := preload("res://scripts/road_transition.gd")
 const BridgeStructureScript := preload("res://scripts/bridge_structure.gd")
 
 ## The solved intersection layout for the tile being built. Set by the tile
@@ -107,6 +108,20 @@ func build_road(way: OSMParser.OSMWay, osm_data: OSMParser.OSMData) -> MeshInsta
 		# than the intersections it connects. The caps cover that ground.
 		return null
 
+	# Where this way changes width or loses its pavement against the way that
+	# continues it, the ribbon blends over a stretch instead of stepping. The
+	# stations that stretch needs are laid now, ahead of the terrain draping.
+	var region := RoadRegion.for_osm_data(osm_data)
+	var way_length := _xz_length(line.points)
+	var start_transition := _transition_at_end(way, true, line, way_length, region)
+	var end_transition := _transition_at_end(way, false, line, way_length, region)
+	if start_transition != null or end_transition != null:
+		var stationed: Array = []
+		for k: int in range(spans.size()):
+			stationed.append(RoadTransitionScript.densify(
+				spans[k], _span_starts[k], way_length, start_transition, end_transition))
+		spans = stationed
+
 	# A bridge, or a road ramping up to one, rides at the height its plan gives
 	# it; every other road follows the terrain.
 	var plan := _elevation_plan(way, osm_data)
@@ -149,8 +164,7 @@ func build_road(way: OSMParser.OSMWay, osm_data: OSMParser.OSMData) -> MeshInsta
 	# The region comes from the extract's own bounds, so a Dutch map paints
 	# shark's teeth at a give-way and a British one paints a dashed line.
 	var marking_spec := RoadMarkingSpec.from_way(
-		way.node_ids, osm_data.nodes, RoadRegion.for_osm_data(osm_data),
-		_node_alongs(line))
+		way.node_ids, osm_data.nodes, region, _node_alongs(line))
 	marking_spec = marking_spec.rebased(trim_start)
 	# Cumulative along-road distance at each point, plus total length, so the
 	# ribbon UVs (metres travelled) and the shader's end-fade line up.
@@ -169,7 +183,7 @@ func build_road(way: OSMParser.OSMWay, osm_data: OSMParser.OSMData) -> MeshInsta
 	# below (UV.x = metres along the road, UV.y = fraction across it).
 	var mat := RoadMaterialFactory.create_road_material(
 		highway_type, color, lane_spec, width, road_length, marking_spec,
-		RoadRegion.for_osm_data(osm_data).drives_on_left())
+		region.drives_on_left(), start_transition, end_transition)
 	st.set_material(mat)
 
 	var sidewalk_st := SurfaceTool.new()
@@ -219,7 +233,8 @@ func build_road(way: OSMParser.OSMWay, osm_data: OSMParser.OSMData) -> MeshInsta
 		var part_along0 := _along_at_point(points, along_at, part_pts[0])
 		var deck := _emit_road_ribbon(
 			st, sidewalk_st, part_pts, width, part_along0,
-			has_left_sidewalk, has_right_sidewalk, conform, plan != null)
+			has_left_sidewalk, has_right_sidewalk, conform, plan != null,
+			road_length, start_transition, end_transition)
 		if plan != null:
 			decks.append(deck)
 
@@ -284,6 +299,48 @@ static func _node_alongs(line: RoadCentrelineScript) -> PackedFloat32Array:
 	for k: int in range(out.size()):
 		out[k] = line.along_at_node(k)
 	return out
+
+
+## Horizontal length of a polyline.
+static func _xz_length(points: PackedVector3Array) -> float:
+	var total := 0.0
+	for i: int in range(points.size() - 1):
+		total += _xz_distance(points[i], points[i + 1])
+	return total
+
+
+## How this way blends into the one that continues it at its first or last node,
+## or null when there is nothing to blend (no neighbour, an intersection, or two
+## stretches alike). See RoadTransition.
+func _transition_at_end(
+		way: OSMParser.OSMWay, at_start: bool, line: RoadCentrelineScript,
+		way_length: float, region: RoadRegion) -> RoadTransitionScript:
+	if network == null or way.node_ids.size() < 2:
+		return null
+	var node_id: int = way.node_ids[0] if at_start else way.node_ids[way.node_ids.size() - 1]
+	var link := network.continuation_of(way.id, node_id)
+	if link.is_empty():
+		return null
+	return RoadTransitionScript.plan(
+		way, at_start, link[0], link[1], region,
+		0.5 * _room_at_end(way, at_start, line, way_length))
+
+
+## Metres of road between an end of the way and the next thing that needs the
+## ground there: an intersection along it, or its other end.
+func _room_at_end(
+		way: OSMParser.OSMWay, at_start: bool, line: RoadCentrelineScript,
+		way_length: float) -> float:
+	var n := way.node_ids.size()
+	for step: int in range(1, n - 1):
+		var i := step if at_start else n - 1 - step
+		if not network.has_junction(way.node_ids[i]):
+			continue
+		var along := line.along_at_node(i)
+		if along < 0.0:
+			continue
+		return along if at_start else way_length - along
+	return way_length
 
 
 ## How far this way's ribbon is cut back at its FIRST node. Exposed separately
@@ -527,7 +584,9 @@ func _emit_road_ribbon(
 		st: SurfaceTool, sidewalk_st: SurfaceTool,
 		part_pts: PackedVector3Array, width: float, along0: float,
 		has_left_sidewalk: bool, has_right_sidewalk: bool, conform: bool,
-		elevated: bool = false) -> Dictionary:
+		elevated: bool = false, road_length: float = 0.0,
+		start_transition: RoadTransitionScript = null,
+		end_transition: RoadTransitionScript = null) -> Dictionary:
 	var half_w := width / 2.0
 	var miter_limit := 2.0  # clamp miter to avoid spikes on very sharp turns
 	var n_pts := part_pts.size()
@@ -538,11 +597,19 @@ func _emit_road_ribbon(
 	for i: int in range(along_at.size()):
 		along_at[i] += along0
 
+	# Half-width of the carriageway at each point: the way's own width, except
+	# through a taper where it flares out of its narrower neighbour's.
+	var half_ws := PackedFloat32Array()
+	half_ws.resize(n_pts)
+	for i: int in range(n_pts):
+		half_ws[i] = RoadTransitionScript.half_width_at(
+			half_w, along_at[i], road_length, start_transition, end_transition)
+
 	# Miter offset to the RIGHT edge per point (left edge is its negation).
 	var miter_offsets: Array[Vector3] = []
 	miter_offsets.resize(n_pts)
 	for i: int in range(n_pts):
-		miter_offsets[i] = _miter_offset(part_pts, i, half_w, miter_limit)
+		miter_offsets[i] = _miter_offset(part_pts, i, half_ws[i], miter_limit)
 
 	var left_edge: Array = []
 	var right_edge: Array = []
@@ -584,7 +651,7 @@ func _emit_road_ribbon(
 		var c1 := part_pts[i + 1]
 		var uv_fn := _segment_uv_fn(
 			Vector2(c0.x, c0.z), Vector2(c1.x, c1.z),
-			along_at[i], width)
+			along_at[i], width, half_w, road_length, start_transition, end_transition)
 
 		var seg_conform := conform
 		if elevated:
@@ -620,17 +687,28 @@ func _emit_road_ribbon(
 		# the start's direction leaves the outer edges of neighbouring segments
 		# crossed or apart on every bend of a curve, which shows as a comb of
 		# ticks along the kerb.
-		var widen := SIDEWALK_WIDTH / half_w if half_w > 0.0 else 0.0
+		#
+		# The pavement keeps its depth through a taper (its offset is scaled by
+		# the point's own half-width), and ramps down to nothing where it stops
+		# at the end of the way.
 		if has_left_sidewalk:
+			var widen_0 := _sidewalk_widen(
+				true, along_at[i], half_ws[i], road_length, start_transition, end_transition)
+			var widen_1 := _sidewalk_widen(
+				true, along_at[i + 1], half_ws[i + 1], road_length, start_transition, end_transition)
 			_add_sidewalk_segment(
 				sidewalk_st, left_edge[i], left_edge[i + 1],
-				-miter_offsets[i] * widen, -miter_offsets[i + 1] * widen,
+				-miter_offsets[i] * widen_0, -miter_offsets[i + 1] * widen_1,
 				is_first, is_last)
 
 		if has_right_sidewalk:
+			var widen_0 := _sidewalk_widen(
+				false, along_at[i], half_ws[i], road_length, start_transition, end_transition)
+			var widen_1 := _sidewalk_widen(
+				false, along_at[i + 1], half_ws[i + 1], road_length, start_transition, end_transition)
 			_add_sidewalk_segment(
 				sidewalk_st, right_edge[i], right_edge[i + 1],
-				miter_offsets[i] * widen, miter_offsets[i + 1] * widen,
+				miter_offsets[i] * widen_0, miter_offsets[i + 1] * widen_1,
 				is_first, is_last)
 
 	return {"left": left_edge, "right": right_edge, "lift": lifts}
@@ -664,6 +742,19 @@ func _along_at_point(points: PackedVector3Array, along_at: PackedFloat32Array, p
 	return best_along
 
 
+## How far to push a pavement's outer edge, as a multiple of the carriageway's
+## half-width at that point (the miter offset the edge is placed with already
+## spans that half-width).
+func _sidewalk_widen(
+		on_left: bool, along: float, half_w: float, road_length: float,
+		start_transition: RoadTransitionScript, end_transition: RoadTransitionScript) -> float:
+	if half_w <= 0.0:
+		return 0.0
+	var depth := SIDEWALK_WIDTH * RoadTransitionScript.sidewalk_scale(
+		on_left, along, road_length, start_transition, end_transition)
+	return depth / half_w
+
+
 # ─── Lane-marking UVs ─────────────────────────────────────────────────────────
 
 ## Cumulative XZ distance travelled along the polyline at each point (index i is
@@ -693,7 +784,11 @@ func _cumulative_along(points: PackedVector3Array) -> PackedFloat32Array:
 ##
 ## "Right" is (dir rotated -90°) = Vector2(-dir.y, dir.x) in XZ, matching the
 ## miter offset convention (+offset = right edge) used when placing the edges.
-func _segment_uv_fn(c0: Vector2, c1: Vector2, along0: float, width: float) -> Callable:
+func _segment_uv_fn(
+		c0: Vector2, c1: Vector2, along0: float, width: float,
+		body_half: float = -1.0, road_length: float = 0.0,
+		start_transition: RoadTransitionScript = null,
+		end_transition: RoadTransitionScript = null) -> Callable:
 	var dir := c1 - c0
 	var seg_len := dir.length()
 	if seg_len < 0.0001:
@@ -701,11 +796,15 @@ func _segment_uv_fn(c0: Vector2, c1: Vector2, along0: float, width: float) -> Ca
 	var udir := dir / seg_len
 	# Right-hand lateral in XZ (mirrors _miter_offset's Vector3(-fwd.z,0,fwd.x)).
 	var right := Vector2(-udir.y, udir.x)
-	var half_w := maxf(width * 0.5, 0.0001)
+	var body := maxf(body_half if body_half > 0.0 else width * 0.5, 0.0001)
 	return func(p: Vector2) -> Vector2:
 		var rel := p - c0
 		var along := along0 + rel.dot(udir)
 		var across := rel.dot(right)
+		# The fraction is of the LOCAL width, which a taper makes vary along the
+		# road; the shader works out the same width from the along distance.
+		var half_w := maxf(RoadTransitionScript.half_width_at(
+			body, along, road_length, start_transition, end_transition), 0.0001)
 		var frac := clampf(0.5 + across / (half_w * 2.0), 0.0, 1.0)
 		return Vector2(along, frac)
 

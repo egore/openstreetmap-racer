@@ -5,6 +5,7 @@ const RoadProfileScript := preload("res://scripts/road_profile.gd")
 const RoadNetworkContextScript := preload("res://scripts/road_network_context.gd")
 const RoadJunctionSolverScript := preload("res://scripts/road_junction_solver.gd")
 const RoadElevationScript := preload("res://scripts/road_elevation.gd")
+const RoadTransitionScript := preload("res://scripts/road_transition.gd")
 
 ## The solved intersection layout for one tile, plus the neighbour "halo" it
 ## needs to get tile borders right.
@@ -49,6 +50,13 @@ var owned_caps: Dictionary = {}
 ## ribbon builder must keep exactly the ones the solver kept.
 var junction_nodes: Dictionary = {}
 
+## Where one road way simply carries on into another (exactly two ways end at the
+## node, nothing else touches it): node id -> [[way, at_start], [way, at_start]].
+## Not an intersection, but the place a lane is added or a pavement stops, so each
+## way blends its end into its neighbour's (see RoadTransition). Solved from the
+## halo like the junctions, so both tiles a pair of ways straddles agree.
+var links: Dictionary = {}
+
 ## The elevated roads among the halo's ways: bridges, and the roads that ramp up
 ## to them (see RoadElevation). Planned from the same halo as the junctions, so a
 ## bridge crossing a tile border is built to the same height on both sides.
@@ -63,6 +71,19 @@ func has_junction(node_id: int) -> bool:
 ## The solved junction at a node, or null.
 func junction_at(node_id: int) -> RoadJunctionSolverScript.Junction:
 	return junctions.get(node_id, null)
+
+
+## The way that carries on from `way_id` at `node_id`, as [way, at_start] where
+## `at_start` says which end of THAT way meets the node; empty when the node is
+## not a plain continuation.
+func continuation_of(way_id: int, node_id: int) -> Array:
+	if junction_nodes.has(node_id):
+		return []
+	var here: Array = links.get(node_id, [])
+	for entry: Array in here:
+		if (entry[0] as OSMParser.OSMWay).id != way_id:
+			return entry
+	return []
 
 
 ## The plan for one way's vertical shape, or null when it runs on the ground.
@@ -122,6 +143,9 @@ static func build(
 
 	ctx.junction_nodes = RoadJunctionSolverScript.find_junction_nodes(
 		halo_ways, nodes, is_road_fn)
+	ctx.links = RoadTransitionScript.find_links(
+		halo_ways, func(w: OSMParser.OSMWay) -> bool:
+			return RoadProfileScript.is_drivable(w) and not RoadProfileScript.is_tunnel(w))
 	ctx.junctions = RoadJunctionSolverScript.solve_all(
 		halo_ways, nodes, is_road_fn, width_fn, ctx.junction_nodes)
 	ctx.elevations = RoadElevationScript.plan(

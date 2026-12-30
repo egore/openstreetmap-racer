@@ -17,6 +17,7 @@ const ASPHALT_SHADER: Shader = preload("res://scripts/shaders/asphalt.gdshader")
 ## why the split is necessary).
 const ASPHALT_JUNCTION_SHADER: Shader = preload("res://scripts/shaders/asphalt_junction.gdshader")
 const RoadProfileScript := preload("res://scripts/road_profile.gd")
+const RoadTransitionScript := preload("res://scripts/road_transition.gd")
 
 ## Highway types rendered as plain matte surfaces rather than asphalt.
 const UNPAVED_TYPES := {
@@ -83,6 +84,8 @@ static func create_road_material(
 		road_length: float = 0.0,
 		marking_spec: RoadMarkingSpec = null,
 		left_hand: bool = false,
+		start_transition: RoadTransitionScript = null,
+		end_transition: RoadTransitionScript = null,
 ) -> Material:
 	var priority := render_priority_for(highway_type)
 
@@ -106,6 +109,7 @@ static func create_road_material(
 	mat.render_priority = priority
 	_apply_lane_markings(mat, lane_spec, road_width, road_length, left_hand)
 	_apply_transverse_markings(mat, marking_spec, road_width)
+	_apply_transitions(mat, road_width, road_length, start_transition, end_transition)
 	return mat
 
 
@@ -238,3 +242,32 @@ static func _apply_transverse_markings(
 	# crossings without lane markings (e.g. service road); set it here too so
 	# the transverse block has a valid carriageway width regardless.
 	mat.set_shader_parameter("road_width", road_width)
+
+
+## Tell the asphalt shader where the carriageway flares at either end of the way,
+## so the lane lines follow the edges through the taper (see RoadTransition). A
+## way whose ends carry on at full width leaves both tapers at length 0, which
+## the shader skips.
+static func _apply_transitions(
+		mat: ShaderMaterial,
+		road_width: float,
+		road_length: float,
+		start_transition: RoadTransitionScript,
+		end_transition: RoadTransitionScript,
+) -> void:
+	if road_width <= 0.0:
+		return
+	var any := false
+	for pair: Array in [["taper_start", start_transition], ["taper_end", end_transition]]:
+		var t: RoadTransitionScript = pair[1]
+		if t == null or not t.has_taper():
+			continue
+		any = true
+		var prefix: String = pair[0]
+		mat.set_shader_parameter(prefix + "_a", Vector4(
+			t.length, t.narrow_width, float(t.narrow_lanes), float(t.narrow_divider)))
+		mat.set_shader_parameter(prefix + "_b", Vector4(
+			float(t.add_left), float(t.add_right), 0.0, 0.0))
+	if any:
+		mat.set_shader_parameter("road_width", road_width)
+		mat.set_shader_parameter("road_length", road_length)
