@@ -583,3 +583,40 @@ func test_multi_storey_parking_is_raised_by_its_levels() -> void:
 	var default_deck: Node3D = auto_free(ParkingHandler.new().build(untagged[0], untagged[1]))
 	assert_float(_top_of(default_deck)) \
 		.override_failure_message("untagged: DEFAULT_LEVELS storeys").is_greater(_top_of(deck))
+
+
+func test_a_paved_lot_is_painted_with_stalls_in_its_ground_layer() -> void:
+	var setup := _parking_ctx({"amenity": "parking"})
+	var lot: MeshInstance3D = auto_free(ParkingHandler.new().build(setup[0], setup[1]))
+	var mat := lot.material_override as ShaderMaterial
+	assert_object(mat).override_failure_message("asphalt lots get the stall shader").is_not_null()
+	var flat := lot.mesh.surface_get_material(0)
+	assert_int(mat.render_priority) \
+		.override_failure_message("same paint order as the plain fill, so it never z-fights") \
+		.is_equal(flat.render_priority)
+	assert_str(mat.shader.code).contains("depth_draw_never")
+
+
+func test_stalls_line_up_with_the_lot() -> void:
+	# A lot turned 30 degrees: its rows follow its long side, not the world axes.
+	var dir := Vector3(cos(PI / 6.0), 0, sin(PI / 6.0))
+	var side := Vector3(-dir.z, 0, dir.x)
+	var pts := PackedVector3Array([
+		Vector3.ZERO, dir * 60.0, dir * 60.0 + side * 20.0, side * 20.0, Vector3.ZERO])
+	var frame := ParkingHandler.stall_frame(pts)
+	assert_vector(frame["axis"]).is_equal_approx(Vector2(dir.x, dir.z), Vector2.ONE * 0.001)
+	assert_vector(frame["origin"]).is_equal_approx(Vector2.ZERO, Vector2.ONE * 0.001)
+
+
+func test_soft_or_tiny_lots_keep_the_plain_fill() -> void:
+	for tags: Dictionary in [
+		{"amenity": "parking", "surface": "gravel"},
+		{"amenity": "parking", "surface": "grass"},
+	]:
+		var setup := _parking_ctx(tags)
+		var lot: MeshInstance3D = auto_free(ParkingHandler.new().build(setup[0], setup[1]))
+		assert_object(lot.material_override).is_null()
+	var tiny := PackedVector3Array([Vector3.ZERO, Vector3(4, 0, 0), Vector3(4, 0, 4), Vector3(0, 0, 4), Vector3.ZERO])
+	var way := OSMParser.OSMWay.new()
+	way.tags = {"amenity": "parking"}
+	assert_bool(ParkingHandler.has_stalls(way, tiny)).is_false()
