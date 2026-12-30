@@ -404,3 +404,25 @@ func test_a_footway_far_from_the_deck_is_planned_on_its_own() -> void:
 	assert_float(float(elev.node_heights.get(12, 0.0))) \
 		.override_failure_message("a separate footbridge keeps its own (pinned) profile") \
 		.is_less(1.0)
+
+
+# ─── Footbridges and footway joins ───────────────────────────────────────────
+
+func test_a_footway_joining_a_road_bridge_does_not_pin_its_deck() -> void:
+	# A footpath meets the deck mid-span. It gets no junction cap, so unlike a
+	# street it must not pull the deck down to the ground there.
+	var nodes := _nodes([
+		_node(1, -150, 0), _node(2, 150, 0), _node(3, 0, -40), _node(4, 0, 40),
+		_node(5, 20, 0), _node(6, 20, 30)])
+	var ways := [
+		_bridge(1, [1, 5, 2]),
+		_road(2, [3, 4]),
+		_way(3, [5, 6], {"highway": "footway"}),
+	]
+	var plan := _plan(ways, nodes).plan_for(1)
+	assert_float(_lift(plan, 150.0)) \
+		.override_failure_message("the deck still clears the road it crosses") \
+		.is_greater_equal(4.9)
+	assert_float(_lift(plan, 170.0)) \
+		.override_failure_message("and is not pinned where the footpath joins") \
+		.is_greater(3.0)

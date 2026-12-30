@@ -4,6 +4,7 @@ extends RefCounted
 const RoadProfileScript := preload("res://scripts/road_profile.gd")
 const RoadCentrelineScript := preload("res://scripts/road_centreline.gd")
 const BridgeProfileScript := preload("res://scripts/bridge_profile.gd")
+const RoadJunctionSolverScript := preload("res://scripts/road_junction_solver.gd")
 
 ## Plans the vertical shape of every elevated road in a set of ways: which ones
 ## are bridges, how high each must ride to clear what it crosses, and which
@@ -27,7 +28,8 @@ const BridgeProfileScript := preload("res://scripts/bridge_profile.gd")
 ## only as far as the ramp from the bridge end requires.
 ##
 ## Only a bridge end that is a plain continuation of one other road can be raised.
-## A junction stays on the ground because its cap is draped on the terrain.
+## A junction stays on the ground because its cap is draped on the terrain. Only
+## streets form junction caps, so a footpath joining a deck does not hold it down.
 ##
 ## ── Side paths ───────────────────────────────────────────────────────────────
 ## A bridge's sidewalks and cycle tracks are often mapped as footways of their
@@ -182,6 +184,8 @@ var plans: Dictionary = {}
 ## { "pts": centreline, "along": its cumulative length, "half_width": float,
 ##   "profile": BridgeProfile }.
 var _decks: Array = []
+## Nodes where streets meet in a junction cap; only those pin a deck down.
+var _cap_nodes: Dictionary = {}
 ## node id -> absolute surface height, for the nodes of elevated ways (so things
 ## mapped at a node, such as a street lamp on a bridge, can be put on the deck).
 var node_heights: Dictionary = {}
@@ -212,6 +216,8 @@ static func plan(
 
 	var by_class := _index_by_class(ways, nodes)
 	var crossers := _collect_crossers(ways, nodes)
+	out._cap_nodes = RoadJunctionSolverScript.find_junction_nodes(
+		ways, nodes, func(w: OSMParser.OSMWay) -> bool: return RoadProfileScript.is_drivable(w))
 	var visited := {}
 	var runs: Array = []
 	var walk_runs: Array = []
@@ -539,7 +545,7 @@ func _plan_run(
 			_plan_skyway(run, seg_lines, seg_offsets, stations, ground, nodes)
 			return
 
-	var pins := _junction_pins(run, seg_lines, seg_offsets, arms, stations, ground)
+	var pins := _junction_pins(run, seg_lines, seg_offsets, arms, stations, ground, _cap_nodes)
 	# A side path rides on the road deck beside it. Its deck heights replace the
 	# junction pins: a footway meeting another one gets no junction cap, so
 	# nothing on the ground needs it there.
@@ -799,12 +805,13 @@ func _lay_ramp(
 
 
 ## Stations that must sit on the ground: the interior nodes of the run where
-## another way meets it. Its junction cap is draped on the terrain, so the deck has
-## to come down to it.
+## streets meet it in a junction (`caps`). Its junction cap is draped on the
+## terrain, so the deck has to come down to it. A footpath joining the deck gets
+## no cap and pins nothing.
 static func _junction_pins(
 		run: Array, seg_lines: Array, seg_offsets: PackedFloat32Array,
 		arms: Dictionary, stations: PackedFloat32Array,
-		ground: PackedFloat32Array) -> Dictionary:
+		ground: PackedFloat32Array, caps: Dictionary) -> Dictionary:
 	var pins := {}
 	var last := stations.size() - 1
 	if last < 2:
@@ -816,7 +823,7 @@ static func _junction_pins(
 		var seg_len := line.along[line.along.size() - 1]
 		for i: int in range(1, way.node_ids.size() - 1):
 			var info: Variant = arms.get(way.node_ids[i], null)
-			if info == null or int(info["deg"]) <= 2:
+			if info == null or int(info["deg"]) <= 2 or not caps.has(way.node_ids[i]):
 				continue
 			var a := line.along_at_node(i)
 			if a < 0.0:
