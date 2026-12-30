@@ -108,3 +108,23 @@ func test_corners_a_block_apart_are_separate_turns() -> void:
 	assert_int(turns.size()).is_equal(2)
 	assert_str(String(turns[0]["text"])).is_equal("turn right")
 	assert_str(String(turns[1]["text"])).is_equal("turn left")
+
+
+func test_the_instruction_clears_the_run_clock() -> void:
+	# In a sprint the directions share the top of the screen with the clock.
+	var hud: CanvasLayer = auto_free(preload("res://scripts/run_hud.gd").new())
+	add_child(hud)
+	var nav: CanvasLayer = auto_free(NavigationScript.new())
+	add_child(nav)
+	nav.set_route(_l_route(Vector3.RIGHT))
+	nav.update(Vector3(0, 0, -100))
+	for _i in 3:
+		await get_tree().process_frame
+	var clock: Control = hud._clock_panel
+	var line: Control = nav._label
+	assert_float(line.get_global_rect().position.y) \
+		.override_failure_message("the instruction starts below the clock panel") \
+		.is_greater_equal(clock.get_global_rect().end.y)
+	assert_float(line.get_global_rect().end.y) \
+		.override_failure_message("and ends above the split times") \
+		.is_less_equal(hud._split_label.get_global_rect().position.y)

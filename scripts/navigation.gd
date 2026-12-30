@@ -10,6 +10,12 @@ extends CanvasLayer
 ## (optional, ignorable) and for checkpoint sprints (the course to hold).
 
 const Units := preload("res://scripts/units.gd")
+const InterfaceTheme := preload("res://scripts/interface_theme.gd")
+
+## Top of the instruction line, in pixels from the top of the screen: below the
+## timed runs' clock panel (RunHud, which ends at ~100 px) and above their split
+## times (from 188 px).
+const INSTRUCTION_TOP := 112
 
 ## Smallest change of direction (degrees) announced as a turn.
 const TURN_MIN_ANGLE := 25.0
@@ -43,18 +49,17 @@ var _active: bool = false
 
 
 func _ready() -> void:
-	_label = Label.new()
+	# Styled like the HUD's other centre-top call-outs (RunHud's split times).
+	_label = InterfaceTheme.label("", 26, InterfaceTheme.PAPER, true)
 	_label.name = "Instruction"
+	_label.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.85))
+	_label.add_theme_constant_override("outline_size", 6)
 	_label.set_anchors_preset(Control.PRESET_CENTER_TOP)
 	_label.offset_left = -320
 	_label.offset_right = 320
-	_label.offset_top = 92
+	_label.offset_top = INSTRUCTION_TOP
 	_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_label.add_theme_font_size_override("font_size", 28)
-	_label.add_theme_color_override("font_color", Color(1, 1, 1))
-	_label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.8))
-	_label.add_theme_constant_override("shadow_offset_x", 2)
-	_label.add_theme_constant_override("shadow_offset_y", 2)
+	_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_label.visible = _active
 	add_child(_label)
 
