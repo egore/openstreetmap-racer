@@ -9,9 +9,14 @@ const CPU_SURFACES_META := &"cpu_surfaces"
 
 
 ## Commits `st` into a mesh for `instance` and keeps the arrays it was built from.
+## A tool without triangles (a builder may have had nothing to add) gives an
+## empty mesh and remembers no surface.
 static func commit(st: SurfaceTool, instance: MeshInstance3D) -> ArrayMesh:
 	var mesh := st.commit()
-	instance.set_meta(CPU_SURFACES_META, [{"arrays": st.commit_to_arrays(), "material": mesh.surface_get_material(0)}])
+	var surfaces: Array[Dictionary] = []
+	if mesh.get_surface_count() > 0:
+		surfaces.append({"arrays": st.commit_to_arrays(), "material": mesh.surface_get_material(0)})
+	instance.set_meta(CPU_SURFACES_META, surfaces)
 	return mesh
 
 
@@ -27,6 +32,8 @@ static func faces_of(instance: MeshInstance3D) -> PackedVector3Array:
 		return instance.mesh.get_faces()
 	var faces := PackedVector3Array()
 	for surface: Dictionary in instance.get_meta(CPU_SURFACES_META):
+		if surface["arrays"][Mesh.ARRAY_VERTEX] == null:
+			continue
 		var vertices: PackedVector3Array = surface["arrays"][Mesh.ARRAY_VERTEX]
 		var indices = surface["arrays"][Mesh.ARRAY_INDEX]
 		if indices == null or indices.is_empty():
@@ -42,12 +49,15 @@ static func project(instance: MeshInstance3D, origin: Vector3, ridge: Vector3, r
 	var kept: Array[Dictionary] = []
 	for surface: Dictionary in _surfaces_of(instance):
 		var arrays: Array = surface["arrays"]
+		if arrays[Mesh.ARRAY_VERTEX] == null:
+			continue
 		var vertices: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
 		var indices: PackedInt32Array = arrays[Mesh.ARRAY_INDEX] if arrays[Mesh.ARRAY_INDEX] != null else PackedInt32Array()
 		var st := SurfaceTool.new()
 		st.begin(Mesh.PRIMITIVE_TRIANGLES)
 		st.set_material(surface["material"])
 		var count := indices.size() if not indices.is_empty() else vertices.size()
+		var added := 0
 		for i: int in range(0, count, 3):
 			var a := indices[i] if not indices.is_empty() else i
 			var b := indices[i + 1] if not indices.is_empty() else i + 1
@@ -64,6 +74,10 @@ static func project(instance: MeshInstance3D, origin: Vector3, ridge: Vector3, r
 				st.set_normal(n)
 				st.set_uv(Vector2(p.dot(u), p.dot(v)))
 				st.add_vertex(vertices[index])
+			added += 3
+		# Every triangle was degenerate: there is no surface left to keep.
+		if added == 0:
+			continue
 		st.generate_tangents()
 		st.commit(mesh)
 		kept.append({"arrays": st.commit_to_arrays(), "material": surface["material"]})
