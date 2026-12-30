@@ -408,6 +408,30 @@ func test_a_footway_far_from_the_deck_is_planned_on_its_own() -> void:
 
 # ─── Footbridges and footway joins ───────────────────────────────────────────
 
+func test_a_footbridge_over_a_street_clears_it() -> void:
+	# A 37 m footbridge across a primary road, reached by steps at one end
+	# (Höhr-Grenzhausen, way 52006963). At the 6 % a road may climb it could
+	# rise barely a metre and would block the street; steps and footway ramps
+	# are steeper, so the deck reaches the clearance.
+	var nodes := _nodes([
+		_node(1, -18, 0), _node(2, 19, 0), _node(3, 0, -60), _node(4, 0, 60),
+		_node(5, -30, 0), _node(6, -18, 10), _node(7, 40, 0)])
+	var ways := [
+		_way(1, [1, 2], {"highway": "footway", "bridge": "yes", "layer": "1"}),
+		_road(2, [3, 4]),
+		_way(3, [5, 1], {"highway": "footway"}),
+		_way(4, [6, 1], {"highway": "steps"}),
+		_way(5, [2, 7], {"highway": "footway"}),
+	]
+	var plan := _plan(ways, nodes).plan_for(1)
+	assert_object(plan).is_not_null()
+	assert_float(_lift(plan, 18.0)) \
+		.override_failure_message("the footbridge clears the street below") \
+		.is_greater_equal(RoadElevation.CLEARANCE_ROAD - 0.05)
+	assert_float(_lift(plan, 0.0)).override_failure_message("it starts on the ground") \
+		.is_equal_approx(0.0, 0.01)
+
+
 func test_a_footway_joining_a_road_bridge_does_not_pin_its_deck() -> void:
 	# A footpath meets the deck mid-span. It gets no junction cap, so unlike a
 	# street it must not pull the deck down to the ground there.

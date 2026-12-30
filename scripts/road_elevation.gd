@@ -31,6 +31,11 @@ const RoadJunctionSolverScript := preload("res://scripts/road_junction_solver.gd
 ## A junction stays on the ground because its cap is draped on the terrain. Only
 ## streets form junction caps, so a footpath joining a deck does not hold it down.
 ##
+## ── Footbridges ──────────────────────────────────────────────────────────────
+## A footbridge is climbed by steps and steep ramps, not at the 6 % a road is
+## built to. Its deck may climb at WALK_MAX_GRADE, so a short footbridge over a
+## street reaches the clearance instead of staying a metre above the road.
+##
 ## ── Side paths ───────────────────────────────────────────────────────────────
 ## A bridge's sidewalks and cycle tracks are often mapped as footways of their
 ## own beside the carriageway, split wherever a stair or crossing path joins
@@ -105,6 +110,9 @@ const SIDE_PATH_GAP := 6.0
 const SIDE_PATH_PARALLEL := 0.9
 ## ...for at least this share of its length.
 const SIDE_PATH_SHARE := 0.5
+
+## Steepest a footbridge's deck climbs (rise / run): a flight of steps, ~35 deg.
+const WALK_MAX_GRADE := 0.7
 
 ## Ways a ramp may be walked across; a safety stop for degenerate data.
 const _MAX_HOPS := 64
@@ -546,6 +554,7 @@ func _plan_run(
 			return
 
 	var pins := _junction_pins(run, seg_lines, seg_offsets, arms, stations, ground, _cap_nodes)
+	var grade := WALK_MAX_GRADE if _is_walk_run(run) else BridgeProfileScript.MAX_GRADE
 	# A side path rides on the road deck beside it. Its deck heights replace the
 	# junction pins: a footway meeting another one gets no junction cap, so
 	# nothing on the ground needs it there.
@@ -566,8 +575,8 @@ func _plan_run(
 		var need := ground[i]
 		if clearance[i] > CLEARANCE_DEFAULT + 0.01:
 			need += clearance[i]
-		want_start = maxf(want_start, need - BridgeProfileScript.MAX_GRADE * (stations[i] - stations[0]))
-		want_end = maxf(want_end, need - BridgeProfileScript.MAX_GRADE * (stations[count - 1] - stations[i]))
+		want_start = maxf(want_start, need - grade * (stations[i] - stations[0]))
+		want_end = maxf(want_end, need - grade * (stations[count - 1] - stations[i]))
 
 	var head_seg: Dictionary = run[0]
 	var tail_seg: Dictionary = run[run.size() - 1]
@@ -582,7 +591,7 @@ func _plan_run(
 	# The two ends cannot differ by more than the deck can climb between them: a
 	# short bridge whose far end is stuck on the ground cannot have its near end
 	# raised, or the deck would have to be a wall.
-	var span := BridgeProfileScript.MAX_GRADE * length
+	var span := grade * length
 	for _pass: int in range(2):
 		start_height = maxf(ground[0], minf(start_height, end_height + span))
 		if start_height - ground[0] < MIN_RAMP_LIFT:
@@ -601,7 +610,7 @@ func _plan_run(
 		ramps.append({"node": end_node, "from_way": tail_way.id, "height": end_height})
 
 	var profile := BridgeProfileScript.solve(
-		stations, ground, clearance, start_height, end_height, pins)
+		stations, ground, clearance, start_height, end_height, pins, grade)
 	var max_lift := 0.0
 	for i: int in range(count):
 		max_lift = maxf(max_lift, profile.heights[i] - ground[i])
