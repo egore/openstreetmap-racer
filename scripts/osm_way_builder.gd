@@ -640,16 +640,28 @@ func _emit_road_ribbon(
 ## to give a clipped part the correct marking-UV offset. Linear scan is fine —
 ## clipped parts are few and this runs once per part.
 func _along_at_point(points: PackedVector3Array, along_at: PackedFloat32Array, p: Vector3) -> float:
-	var best_i := 0
+	if points.size() < 2 or along_at.size() < points.size():
+		return 0.0
+	# Project onto the nearest segment, so a point cut out mid-segment (a clipped
+	# part, a trimmed span) gets its true distance and not its nearest vertex's.
+	var best_along := 0.0
 	var best_d := INF
-	for i: int in range(points.size()):
-		var dx := points[i].x - p.x
-		var dz := points[i].z - p.z
+	for i: int in range(points.size() - 1):
+		var ax := points[i].x
+		var az := points[i].z
+		var sx := points[i + 1].x - ax
+		var sz := points[i + 1].z - az
+		var len_sq := sx * sx + sz * sz
+		var t := 0.0
+		if len_sq > 0.000001:
+			t = clampf(((p.x - ax) * sx + (p.z - az) * sz) / len_sq, 0.0, 1.0)
+		var dx := ax + sx * t - p.x
+		var dz := az + sz * t - p.z
 		var d := dx * dx + dz * dz
 		if d < best_d:
 			best_d = d
-			best_i = i
-	return along_at[best_i] if best_i < along_at.size() else 0.0
+			best_along = along_at[i] + t * sqrt(len_sq)
+	return best_along
 
 
 # ─── Lane-marking UVs ─────────────────────────────────────────────────────────

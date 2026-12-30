@@ -353,3 +353,16 @@ func test_a_road_on_the_ground_has_no_structure() -> void:
 	var has := mi.get_node_or_null("Structure") != null
 	mi.free()
 	assert_bool(has).is_false()
+
+
+# ─── marking offsets of clipped parts ────────────────────────────────────────
+
+func test_along_distance_of_a_point_mid_segment_is_exact() -> void:
+	# A clipped part starts wherever the tile edge cuts the way, not on a vertex.
+	# Its marking offset must be the true distance, not the nearest vertex's.
+	var builder := OSMWayBuilder.new()
+	var points := PackedVector3Array([Vector3(0, 0, 0), Vector3(0, 0, 100), Vector3(0, 0, 200)])
+	var along := PackedFloat32Array([0.0, 100.0, 200.0])
+	assert_float(builder._along_at_point(points, along, Vector3(0, 0, 30))).is_equal_approx(30.0, 0.001)
+	assert_float(builder._along_at_point(points, along, Vector3(0, 0, 160))).is_equal_approx(160.0, 0.001)
+	assert_float(builder._along_at_point(points, along, points[2])).is_equal_approx(200.0, 0.001)
