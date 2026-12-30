@@ -8,10 +8,13 @@
 # Documentation used as inspiration
 /references
 
-# Generated data
-/data/*.dem.png
-/data/*.dem.json
-/data/tiles
+# Generated and downloaded data: only the demo map (data/map.osm) and the
+# vehicle specs are kept
+/data/*
+!/data/.gitkeep
+!/data/map.osm
+!/data/map.dem.png.import
+!/data/vehicles/
 
 # Godot specific
 /addons
