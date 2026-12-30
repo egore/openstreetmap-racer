@@ -87,7 +87,7 @@ On top of the world renderer sits a thin, testable "make it a game" layer:
 
 31. **Units & Options** (`scripts/units.gd`, `scripts/title_screen.gd`) — The title screen's **OPTIONS** overlay switches the display units between metric (km/h, km, m — the default) and US (mph, mi, ft). Only what the player reads changes — the speedometer, the results cards, the directions and the minimap's scale bar (100 m or 500 ft); physics and every stored value stay metric. The choice is kept in `user://settings.json`.
 
-32. **Car Selector & Vehicle Specs** (`scripts/car_selector.gd`, `vehicle_catalog.gd`, `vehicle_spec.gd`, `data/vehicles/`) — **CHOOSE CAR** lists the cars of `data/vehicles/catalog.json` with a spec-sheet summary and a 3D preview that can be orbited (drag) and zoomed (wheel). A catalog entry names the car's model, how it is scaled and placed, where its wheels sit and an optional spec file; `VehicleSpec` maps a spec's real-world data (curb weight, power, top speed, gear ratios, brakes, steering, grip, driver aids, paint) onto the arcade tune, leaving everything it doesn't define at the stock value. The choice is kept in `user://vehicle_selection.json`; only the main scene's car follows it (`use_selected_vehicle`), so test rigs keep the car they build. The catalog ships with the stock car; see *Adding a Car*.
+32. **Car Selector & Vehicle Specs** (`scripts/car_selector.gd`, `vehicle_catalog.gd`, `vehicle_spec.gd`, `data/vehicles/`) — **CHOOSE CAR** lists the cars of `data/vehicles/catalog.json` with a spec-sheet summary and a 3D preview that can be orbited (drag) and zoomed (wheel). A catalog entry names the car's model, how it is scaled and placed, where its wheels sit and an optional spec file; `VehicleSpec` maps a spec's real-world data (curb weight, power, top speed, gear ratios, brakes, steering, grip, driver aids, paint) onto the arcade tune, leaving everything it doesn't define at the stock value. The choice is kept in `user://vehicle_selection.json`; only the main scene's car follows it (`use_selected_vehicle`), so test rigs keep the car they build. Choose the stock car, the Japanese Sports Car or the American Muscle Car; see *Adding a Car*.
 
 33. **Map Chooser & Locations** (`scripts/location_store.gd`, `tools/import_location.py`, `locations/`) — **MAP** lists the sample map (`data/map.osm`) and every folder under `locations/` with a `map.osm`, as written by `tools/import_location.py` (see *Getting Map Data → C*). The choice is kept in `user://location_selection.json` and falls back to the sample map when the location is gone. An imported location replaces the sample map entirely, including its terrain, so the sample's baked tile cache is not used for it.
 
@@ -459,8 +459,16 @@ A car is a model, an optional spec file and an entry in
   Mind the naming: as in the stock `car.blend`, `Wheel_*_Right` is the wheel on
   the **+X** side, which is the car's left (the physics `FrontLeftWheel`). A
   model without all four wheel nodes is not swapped in.
-- **`wheel_positions`** are the physics wheels on the +X side; the other side is
-  mirrored.
+- **Cockpit steering.** An optional direct child `SteeringWheel` turns with
+  the steering rack. Place its origin at the hub with its local −Z axis
+  pointing along the column toward the driver. Keep the stalks and column
+  on the dashboard mesh.
+- **Headlights.** Optionally group the two front lenses in one direct child
+  mesh named `Headlamps` with a single material. The beams follow its height
+  and front edge, and the lenses glow at night.
+- **`wheel_positions`** are the suspension mounts on the +X side; the other
+  side is mirrored. Allow for suspension extension when choosing the height.
+  On the two coupes the mounts sit 0.065 m above the model's hubs.
 - **`paint`** repaints the model with `CarPaint` (it needs the stock surface
   names); leave it off to keep the model's own materials.
 - **Spec file** (optional, every entry optional): `chassis.curb_weight_lb`,

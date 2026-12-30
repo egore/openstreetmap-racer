@@ -109,6 +109,10 @@ var _wheel_grip: float = 2.0
 @onready var rear_right_wheel_mesh: Node3D = $CarMesh/Wheel_Rear_Left
 
 var _wheel_mesh_rotations: Dictionary[StringName, Basis] = {}
+## Optional cockpit wheel. Preserve the column's rake when turning the rim.
+var _steering_wheel: Node3D
+var _steering_wheel_rest: Basis
+const STEERING_WHEEL_RATIO := 12.0
 
 ## Rear-tyre grip when the handbrake is not held, captured from _setup_wheels so the
 ## drift grip can be restored to whatever the wheels were originally tuned to.
@@ -359,9 +363,16 @@ func get_kudos() -> int:
 	return _kudos.get_kudos()
 
 
-func _ready() -> void:
-	if use_selected_vehicle:
+## VehicleWheel3D caches the suspension mount when it enters the tree. Choose
+## the model and set its mounts before the children enter; changes in _ready
+## are overwritten on the first physics step.
+func _enter_tree() -> void:
+	if use_selected_vehicle and car_mesh == null:
+		car_mesh = get_node_or_null("CarMesh") as Node3D
 		_apply_selected_vehicle(VehicleCatalog.selected_entry())
+
+
+func _ready() -> void:
 	_apply_vehicle_spec()
 	# The main scene processes pause-menu input even while the world is paused.
 	process_mode = Node.PROCESS_MODE_PAUSABLE
@@ -374,6 +385,10 @@ func _ready() -> void:
 	inertia = Vector3(2200.0, 1400.0, 900.0)
 	_cache_wheel_mesh_rotations()
 	_apply_car_paint()
+	var lenses := car_mesh.get_node_or_null("Headlamps") as MeshInstance3D
+	var lights := get_node_or_null("Headlights") as Headlights
+	if lenses != null and lights != null:
+		lights.use_model_lamps(lenses)
 	_setup_wheels()
 	_setup_steering_and_assists()
 	# Pre-compute the gear speed bands from this car's top speed so the very first
@@ -398,6 +413,9 @@ func _ready() -> void:
 
 
 func _cache_wheel_mesh_rotations() -> void:
+	_steering_wheel = car_mesh.get_node_or_null("SteeringWheel") as Node3D
+	if _steering_wheel != null:
+		_steering_wheel_rest = _steering_wheel.basis
 	# Store the full rest global basis (orientation AND the parent CarMesh 0.6 scale).
 	# We drive the meshes in global space, which bypasses the parent transform, so the
 	# scale has to be carried here or the wheels render at full size (~2x too big).
@@ -435,12 +453,12 @@ func _apply_selected_vehicle(entry: Dictionary) -> void:
 	vehicle_spec_path = String(entry.get("spec", vehicle_spec_path))
 	var wheels: Dictionary = entry.get("wheel_positions", {})
 	if wheels.has("front") and wheels.has("rear"):
-		var front := VehicleCatalog.vec3(wheels["front"], front_left_wheel.position)
-		var rear := VehicleCatalog.vec3(wheels["rear"], rear_left_wheel.position)
-		front_left_wheel.position = front
-		front_right_wheel.position = Vector3(-front.x, front.y, front.z)
-		rear_left_wheel.position = rear
-		rear_right_wheel.position = Vector3(-rear.x, rear.y, rear.z)
+		var front := VehicleCatalog.vec3(wheels["front"], $FrontLeftWheel.position)
+		var rear := VehicleCatalog.vec3(wheels["rear"], $RearLeftWheel.position)
+		$FrontLeftWheel.position = front
+		$FrontRightWheel.position = Vector3(-front.x, front.y, front.z)
+		$RearLeftWheel.position = rear
+		$RearRightWheel.position = Vector3(-rear.x, rear.y, rear.z)
 	print("CarController: driving %s" % entry.get("display_name", model_path))
 
 
@@ -473,13 +491,7 @@ func _swap_car_mesh(model_path: String, entry: Dictionary) -> bool:
 		move_child(mesh, index)
 	else:
 		add_child(mesh)
-	car_mesh = mesh
-	# The model's wheel naming is mirrored relative to the physics wheels, as in
-	# the @onready lookups above.
-	front_left_wheel_mesh = mesh.get_node("Wheel_Front_Right")
-	front_right_wheel_mesh = mesh.get_node("Wheel_Front_Left")
-	rear_left_wheel_mesh = mesh.get_node("Wheel_Rear_Right")
-	rear_right_wheel_mesh = mesh.get_node("Wheel_Rear_Left")
+	# The @onready lookups bind the new mesh and all four wheel visuals.
 	return true
 
 
@@ -978,6 +990,9 @@ func _update_dirt_sound(car_speed: float) -> void:
 
 
 func _sync_wheel_meshes() -> void:
+	if _steering_wheel != null:
+		var turn := front_left_wheel.steering * STEERING_WHEEL_RATIO
+		_steering_wheel.basis = _steering_wheel_rest * Basis(Vector3.FORWARD, turn)
 	_sync_wheel_mesh(front_left_wheel, front_left_wheel_mesh)
 	_sync_wheel_mesh(front_right_wheel, front_right_wheel_mesh)
 	_sync_wheel_mesh(rear_left_wheel, rear_left_wheel_mesh)
@@ -993,6 +1008,12 @@ func _sync_wheel_mesh(wheel: VehicleWheel3D, wheel_mesh: Node3D) -> void:
 	# spin carries the rest orientation + parent CarMesh scale; the physics basis is
 	# orthonormalized so it only adds rotation (steering/roll) and never re-scales.
 	var spin: Basis = _wheel_mesh_rotations.get(wheel_mesh.name, Basis.IDENTITY)
+	# Under load the suspension transform can put the tyre below its ray hit.
+	# Lift the visual hub along the suspension axis, preserving track and spin.
+	if wheel.is_in_contact():
+		var up := global_basis.y
+		var clearance := up.dot(wheel_global.origin - wheel.get_contact_point())
+		wheel_global.origin += up * clampf(wheel.wheel_radius - clearance, 0.0, wheel.suspension_travel)
 	wheel_mesh.global_position = wheel_global.origin
 	wheel_mesh.global_basis = wheel_global.basis.orthonormalized() * spin
 

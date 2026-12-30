@@ -11,6 +11,26 @@
         "rear": [0.802, 0.327, -1.353]
       },
       "paint": true
+    },
+    {
+      "id": "japanese_sports_car",
+      "display_name": "Japanese Sports Car",
+      "model": "res://scenes/models/japanese_sports_car.blend",
+      "spec": "res://data/vehicles/japanese_sports_car.json",
+      "wheel_positions": {
+        "front": [0.707, 0.38, 1.21],
+        "rear": [0.707, 0.38, -1.21]
+      }
+    },
+    {
+      "id": "american_muscle_car",
+      "display_name": "American Muscle Car",
+      "model": "res://scenes/models/american_muscle_car.blend",
+      "spec": "res://data/vehicles/american_muscle_car.json",
+      "wheel_positions": {
+        "front": [0.77, 0.38, 1.2825],
+        "rear": [0.77, 0.38, -1.2825]
+      }
     }
   ]
 }

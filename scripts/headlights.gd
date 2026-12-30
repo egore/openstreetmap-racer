@@ -58,6 +58,27 @@ func _ready() -> void:
 	_apply_level(0.0)
 
 
+## A car can supply its own pair of lenses as one symmetric, single-material
+## mesh. Light the actual faces, keeping the stock glow boxes hidden. Start
+## the shadow-casting beams just beyond the nose so the bumper can't mask them.
+func use_model_lamps(lenses: MeshInstance3D) -> void:
+	var material := lenses.get_active_material(0) as StandardMaterial3D
+	if material == null:
+		return
+	var bounds := global_transform.affine_inverse() * lenses.global_transform * lenses.get_aabb()
+	for beam: SpotLight3D in _beams:
+		beam.position.y = bounds.get_center().y
+		beam.position.z = bounds.end.z + 0.12
+	var glow := material.duplicate() as StandardMaterial3D
+	glow.emission = Color(1.0, 0.95, 0.8)
+	lenses.set_surface_override_material(0, glow)
+	for lamp: MeshInstance3D in _lamp_meshes:
+		lamp.hide()
+	_lamp_meshes.clear()
+	_lamp_materials.assign([glow])
+	_apply_level(_current_level())
+
+
 ## Switches the headlights on or off, fading over FADE_TIME. No-op if already in
 ## (or heading to) the requested state.
 func set_on(on: bool) -> void:
