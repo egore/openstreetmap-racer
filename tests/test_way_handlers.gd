@@ -528,3 +528,58 @@ func test_building_part_unmatched_by_way_handlers() -> void:
 	var w := _way({"building:part": "industrial"})
 	assert_str(_classify(w)) \
 		.override_failure_message("building:part -> not claimed by way handlers").is_equal("")
+
+
+# ─── Parking builds ──────────────────────────────────────────────────────────
+
+## A context over a 40 x 30 m closed parking ring, flat world.
+func _parking_ctx(tags: Dictionary) -> Array:
+	var data := OSMParser.OSMData.new()
+	var corners := [Vector3(0, 0, 0), Vector3(40, 0, 0), Vector3(40, 0, 30), Vector3(0, 0, 30)]
+	for i: int in corners.size():
+		var node := OSMParser.OSMNode.new()
+		node.id = i + 1
+		node.local_pos = corners[i]
+		data.nodes[node.id] = node
+	var way := OSMParser.OSMWay.new()
+	way.id = 77
+	way.node_ids = [1, 2, 3, 4, 1] as Array[int]
+	way.tags = tags
+	var ctx := OSMTileContext.new()
+	ctx.osm_data = data
+	ctx.building_builder = OSMBuildingBuilder.new()
+	return [way, ctx]
+
+
+func _top_of(node: Node) -> float:
+	var top := -INF
+	for child: Node in node.find_children("*", "MeshInstance3D", true, false):
+		var mi := child as MeshInstance3D
+		top = maxf(top, (mi.transform * mi.get_aabb()).end.y)
+	return top
+
+
+func test_surface_parking_is_a_flat_lot() -> void:
+	var setup := _parking_ctx({"amenity": "parking"})
+	var lot: Node3D = auto_free(ParkingHandler.new().build(setup[0], setup[1]))
+	assert_str(lot.name).is_equal("Parking_77")
+	assert_float(_top_of(lot)).is_less(0.1)
+
+
+func test_underground_parking_is_not_drawn() -> void:
+	var setup := _parking_ctx({"amenity": "parking", "parking": "underground"})
+	assert_object(ParkingHandler.new().build(setup[0], setup[1])).is_null()
+
+
+func test_multi_storey_parking_is_raised_by_its_levels() -> void:
+	var setup := _parking_ctx({"amenity": "parking", "parking": "multi-storey", "building:levels": "3"})
+	var deck: Node3D = auto_free(ParkingHandler.new().build(setup[0], setup[1]))
+	assert_str(deck.name).is_equal("Parking_77")
+	assert_float(_top_of(deck)).override_failure_message("3 storeys stand ~9 m tall") \
+		.is_between(7.0, 12.0)
+	assert_int(deck.find_children("*", "StaticBody3D", true, false).size()) \
+		.override_failure_message("the car crashes into it, not through it").is_greater(0)
+	var untagged := _parking_ctx({"amenity": "parking", "parking": "multi-storey"})
+	var default_deck: Node3D = auto_free(ParkingHandler.new().build(untagged[0], untagged[1]))
+	assert_float(_top_of(default_deck)) \
+		.override_failure_message("untagged: DEFAULT_LEVELS storeys").is_greater(_top_of(deck))
