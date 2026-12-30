@@ -20,6 +20,10 @@ extends RefCounted
 ## Adding a car is a model, an optional spec and a catalog entry; no code.
 
 const CATALOG_PATH := "res://data/vehicles/catalog.json"
+const WHEEL_NAMES := ["Wheel_Front_Right", "Wheel_Front_Left", "Wheel_Rear_Right", "Wheel_Rear_Left"]
+
+## Local GLBs are imported by the editor and excluded from distribution.
+static var override_dir: String = "res://scenes/models/overrides"
 
 ## Where the player's choice is stored. Tests point this at a scratch file.
 static var selection_path: String = "user://vehicle_selection.json"
@@ -62,6 +66,47 @@ static func selected_id() -> String:
 static func selected_entry(path: String = CATALOG_PATH) -> Dictionary:
 	var id := selected_id()
 	return {} if id.is_empty() else find(id, path)
+
+
+## Resolve only the car being shown or driven. Keep the catalog and the saved
+## choice independent of local files. Reuse the main scene's stock model when
+## applicable, including when a local replacement fails validation.
+static func instantiate_model(entry: Dictionary, existing: Node3D = null) -> Node3D:
+	var id := String(entry.get("id", ""))
+	var bundled := String(entry.get("model", ""))
+	var model: Node3D
+	if not override_dir.is_empty() and id.is_valid_filename():
+		var path := override_dir.path_join(id + ".glb")
+		model = _load_rig(path)
+		if model == null and FileAccess.file_exists(path):
+			push_warning("VehicleCatalog: invalid override %s; using %s" % [path, bundled])
+	if model == null:
+		if existing != null and existing.scene_file_path == bundled:
+			return existing
+		model = _load_rig(bundled)
+	if model != null:
+		model.scale = Vector3.ONE * float(entry.get("model_scale", 1.0))
+		model.position = vec3(entry.get("model_offset", null))
+	return model
+
+
+static func _load_rig(path: String) -> Node3D:
+	if path.is_empty() or not ResourceLoader.exists(path, "PackedScene"):
+		return null
+	var scene := load(path) as PackedScene
+	if scene == null or not scene.can_instantiate():
+		return null
+	var model := scene.instantiate()
+	if model == null:
+		return null
+	if not model is Node3D:
+		model.free()
+		return null
+	for wheel_name: String in WHEEL_NAMES:
+		if not model.get_node_or_null(wheel_name) is Node3D:
+			model.free()
+			return null
+	return model as Node3D
 
 
 ## Remember `id` as the player's car.

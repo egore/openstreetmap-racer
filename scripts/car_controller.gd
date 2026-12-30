@@ -445,44 +445,48 @@ func _apply_car_paint() -> void:
 func _apply_selected_vehicle(entry: Dictionary) -> void:
 	if entry.is_empty():
 		return
-	var model_path := String(entry.get("model", ""))
-	if car_mesh == null or model_path != car_mesh.scene_file_path:
-		if not _swap_car_mesh(model_path, entry):
-			return
+	var mesh := VehicleCatalog.instantiate_model(entry, car_mesh)
+	if mesh == null:
+		push_warning("CarController: cannot load vehicle rig %s" % entry.get("model", ""))
+		return
+	if mesh != car_mesh:
+		_swap_car_mesh(mesh)
 		apply_car_paint = bool(entry.get("paint", false))
 	vehicle_spec_path = String(entry.get("spec", vehicle_spec_path))
 	var wheels: Dictionary = entry.get("wheel_positions", {})
 	if wheels.has("front") and wheels.has("rear"):
 		var front := VehicleCatalog.vec3(wheels["front"], $FrontLeftWheel.position)
 		var rear := VehicleCatalog.vec3(wheels["rear"], $RearLeftWheel.position)
+		if mesh.scene_file_path != entry.get("model", ""):
+			front = _override_mount(mesh, "Front", front)
+			rear = _override_mount(mesh, "Rear", rear)
 		$FrontLeftWheel.position = front
 		$FrontRightWheel.position = Vector3(-front.x, front.y, front.z)
 		$RearLeftWheel.position = rear
 		$RearRightWheel.position = Vector3(-rear.x, rear.y, rear.z)
-	print("CarController: driving %s" % entry.get("display_name", model_path))
+	print("CarController: driving %s" % entry.get("display_name", mesh.scene_file_path))
 
 
-## Replace CarMesh with an instance of `model_path`, placed by the entry's
-## model_scale/model_offset. Returns false (keeping the old mesh) when the model
-## is missing or lacks one of the wheel nodes the wheels are synced to.
-func _swap_car_mesh(model_path: String, entry: Dictionary) -> bool:
-	if not ResourceLoader.exists(model_path):
-		push_warning("CarController: vehicle model %s is missing" % model_path)
-		return false
-	var scene := load(model_path) as PackedScene
-	if scene == null:
-		return false
-	var mesh := scene.instantiate() as Node3D
-	if mesh == null:
-		return false
-	for wheel_name: String in ["Wheel_Front_Right", "Wheel_Front_Left", "Wheel_Rear_Right", "Wheel_Rear_Left"]:
-		if mesh.get_node_or_null(wheel_name) == null:
-			push_warning("CarController: %s has no %s node" % [model_path, wheel_name])
-			mesh.free()
-			return false
+## Local models may have a different track, wheelbase or left/right convention.
+## Bind the +X hub to Wheel_*_Right before @onready and keep the tuned mount height.
+func _override_mount(mesh: Node3D, axle: String, mount: Vector3) -> Vector3:
+	var right := mesh.get_node("Wheel_%s_Right" % axle) as Node3D
+	var left := mesh.get_node("Wheel_%s_Left" % axle) as Node3D
+	var right_hub := mesh.transform * right.position
+	var left_hub := mesh.transform * left.position
+	if is_equal_approx(right_hub.x, left_hub.x):
+		return mount
+	if right_hub.x < left_hub.x:
+		var original := right.name
+		right.name = "SwappingWheel"
+		left.name = original
+		right.name = "Wheel_%s_Left" % axle
+	var half_track := absf(right_hub.x - left_hub.x) * 0.5
+	return Vector3(half_track, mount.y, (right_hub.z + left_hub.z) * 0.5)
+
+
+func _swap_car_mesh(mesh: Node3D) -> void:
 	mesh.name = "CarMesh"
-	mesh.scale = Vector3.ONE * float(entry.get("model_scale", 1.0))
-	mesh.position = VehicleCatalog.vec3(entry.get("model_offset", null))
 	if car_mesh != null:
 		var index := car_mesh.get_index()
 		remove_child(car_mesh)
@@ -491,8 +495,6 @@ func _swap_car_mesh(model_path: String, entry: Dictionary) -> bool:
 		move_child(mesh, index)
 	else:
 		add_child(mesh)
-	# The @onready lookups bind the new mesh and all four wheel visuals.
-	return true
 
 
 ## Load vehicle_spec_path, if set, and apply what it defines over the stock tune.

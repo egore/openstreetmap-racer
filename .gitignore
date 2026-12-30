@@ -18,6 +18,7 @@
 
 # Godot specific
 /addons
+/scenes/models/overrides/
 
 # gdUnit4 test reports
 /reports

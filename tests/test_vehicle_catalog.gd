@@ -9,11 +9,14 @@ const CarFixture := preload("res://tests/fixtures/car_fixture.gd")
 const SCRATCH := "user://test_vehicle_selection.json"
 
 var _saved_path: String
+var _saved_override_dir: String
 
 
 func before_test() -> void:
 	_saved_path = VehicleCatalog.selection_path
 	VehicleCatalog.selection_path = SCRATCH
+	_saved_override_dir = VehicleCatalog.override_dir
+	VehicleCatalog.override_dir = "user://test_vehicle_overrides"
 
 
 func after_test() -> void:
@@ -22,6 +25,7 @@ func after_test() -> void:
 	if FileAccess.file_exists(SCRATCH):
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(SCRATCH))
 	VehicleCatalog.selection_path = _saved_path
+	VehicleCatalog.override_dir = _saved_override_dir
 
 
 func test_shipped_catalog_lists_the_stock_car() -> void:
@@ -42,6 +46,57 @@ func test_selection_round_trips() -> void:
 	VehicleCatalog.select("stock")
 	assert_str(VehicleCatalog.selected_id()).is_equal("stock")
 	assert_str(String(VehicleCatalog.selected_entry().get("id", ""))).is_equal("stock")
+
+
+## Stand in for an imported GLB in Godot's resource cache without depending
+## on a developer's private models or writing into the project.
+func _local_rig(id: String, missing_wheel: bool = false) -> PackedScene:
+	var root := Node3D.new()
+	for axle: String in ["Front", "Rear"]:
+		for side: String in ["Left", "Right"]:
+			if missing_wheel and axle == "Rear" and side == "Right":
+				continue
+			var wheel := Node3D.new()
+			wheel.name = "Wheel_%s_%s" % [axle, side]
+			wheel.position = Vector3(0.8 if side == "Left" else -0.8, 0.315,
+					1.25 if axle == "Front" else -1.15)
+			root.add_child(wheel)
+			wheel.owner = root
+	var scene := PackedScene.new()
+	scene.pack(root)
+	root.free()
+	scene.take_over_path(VehicleCatalog.override_dir.path_join(id + ".glb"))
+	return scene
+
+
+func test_local_model_follows_the_saved_id_and_its_hubs() -> void:
+	var id := "japanese_sports_car"
+	var local := _local_rig(id)
+	VehicleCatalog.select(id)
+	var entry := VehicleCatalog.selected_entry()
+	var preview := VehicleCatalog.instantiate_model(entry)
+	auto_free(preview)
+	assert_str(preview.scene_file_path).is_equal(local.resource_path)
+	var car: CarController = CarFixture.make_car()
+	car.use_selected_vehicle = true
+	add_child(auto_free(car))
+	assert_str(car.car_mesh.scene_file_path).is_equal(local.resource_path)
+	assert_str(car.vehicle_spec_path).is_equal(entry["spec"])
+	assert_float(car.front_left_wheel_mesh.position.x).is_equal_approx(0.8, 0.001)
+	assert_vector(car.front_left_wheel.position).is_equal_approx(
+			Vector3(0.8, 0.38, 1.25), Vector3.ONE * 0.001)
+	assert_vector(car.rear_right_wheel.position).is_equal_approx(
+			Vector3(-0.8, 0.38, -1.15), Vector3.ONE * 0.001)
+	assert_str(entry["model"]).is_equal("res://scenes/models/japanese_sports_car.blend")
+
+
+func test_incomplete_override_falls_back_to_the_selected_car() -> void:
+	var id := "american_muscle_car"
+	var local := _local_rig(id, true)
+	assert_bool(ResourceLoader.exists(local.resource_path)).is_true()
+	var model := VehicleCatalog.instantiate_model(VehicleCatalog.find(id))
+	auto_free(model)
+	assert_str(model.scene_file_path).is_equal("res://scenes/models/american_muscle_car.blend")
 
 
 func test_opted_in_car_becomes_the_chosen_car() -> void:

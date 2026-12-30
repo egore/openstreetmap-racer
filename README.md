@@ -435,6 +435,34 @@ Edit `ASSET_DEFS` in `scripts/osm_asset_placer.gd`. Each entry maps an OSM tag k
 
 Use `"*"` as the value to match any value for a given tag key.
 
+### Local car model overrides
+
+To replace a car on your machine, create `scenes/models/overrides/` and
+copy in a `.glb` named after the car's **id** in `data/vehicles/catalog.json`:
+
+| Car | Local file |
+|---|---|
+| Japanese Sports Car | `scenes/models/overrides/japanese_sports_car.glb` |
+| American Muscle Car | `scenes/models/overrides/american_muscle_car.glb` |
+| OSM Racer (stock) | `scenes/models/overrides/stock.glb` |
+
+Let the Godot editor finish importing the file (or run
+`godot --headless --path . --import`), then start the game. **CHOOSE CAR**
+and the driving scene both prefer the local model. Your selection stays
+the same, along with the catalog's spec, scale, offset and paint settings.
+Remove the GLB and restart to restore the bundled model. An override that
+fails to load or lacks any of the four wheel nodes also falls back to the
+bundled model.
+
+Use the model orientation and wheel names below, with the wheels as direct
+children of the scene root. For overrides the game uses the hub positions
+to set track width and wheelbase, accepts either left/right naming convention
+and keeps the catalog's suspension mount heights.
+
+Git ignores the entire override folder, including imported textures. The
+Web, Linux and Windows export presets exclude it so local models stay out
+of releases.
+
 ### Adding a Car
 
 A car is a model, an optional spec file and an entry in

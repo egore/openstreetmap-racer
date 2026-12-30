@@ -75,11 +75,9 @@ func _show_entry(i: int) -> void:
 	_index = clampi(i, 0, _catalog.size() - 1)
 	var entry := _catalog[_index]
 	_attrs.text = _format_attrs(entry, _read_json(String(entry.get("spec", ""))))
-	var model_path := String(entry.get("model", ""))
-	var have_model := ResourceLoader.exists(model_path)
-	_load_preview(entry if have_model else {})
-	_select_button.disabled = not have_model
-	_status.text = "" if have_model else "Model not built yet: " + model_path
+	_load_preview(entry)
+	_select_button.disabled = _model == null
+	_status.text = "" if _model != null else "Cannot load car: " + String(entry.get("model", ""))
 
 
 func _read_json(path: String) -> Dictionary:
@@ -144,21 +142,13 @@ static func _num(v: Variant) -> String:
 	return str(v)
 
 
-## Show the entry's model on the turntable, or nothing for an empty entry.
+## Use the same rig and fallback as the driving scene.
 func _load_preview(entry: Dictionary) -> void:
 	if _model != null:
 		_model.queue_free()
-		_model = null
-	if entry.is_empty():
-		return
-	var scene := load(String(entry["model"])) as PackedScene
-	if scene == null:
-		return
-	_model = scene.instantiate() as Node3D
+	_model = VehicleCatalog.instantiate_model(entry)
 	if _model == null:
 		return
-	_model.scale = Vector3.ONE * float(entry.get("model_scale", 1.0))
-	_model.position = VehicleCatalog.vec3(entry.get("model_offset", null))
 	_pivot.add_child(_model)
 	if bool(entry.get("paint", false)):
 		CarPaint.new().apply_to(_model, CarPaint.DEFAULT_PAINT_COLOR)
