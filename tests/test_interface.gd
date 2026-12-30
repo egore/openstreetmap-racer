@@ -1,6 +1,7 @@
 extends GdUnitTestSuite
 
 const InterfaceTheme := preload("res://scripts/interface_theme.gd")
+const Units := preload("res://scripts/units.gd")
 const MainScene := preload("res://scenes/main.tscn")
 const SETTINGS := "CenterContainer/Panel/Margin/Columns/Settings/"
 
@@ -17,7 +18,7 @@ func _make_menu() -> CanvasLayer:
 
 func test_menu_keeps_all_game_controls() -> void:
 	var menu := _make_menu()
-	for name in ["DayNightToggle", "WetWeatherToggle", "SpeedBlurToggle", "GrassToggle", "DrivingAssistsToggle", "DebugLabelsToggle", "FrameTracerToggle"]:
+	for name in ["DayNightToggle", "WetWeatherToggle", "SpeedBlurToggle", "GrassToggle", "DrivingAssistsToggle", "UnitsToggle", "DebugLabelsToggle", "FrameTracerToggle"]:
 		assert_object(menu.get_node(SETTINGS + name)).is_instanceof(CheckButton)
 	for name in ["ResumeButton", "ExitRow/MainMenuButton", "ExitRow/QuitButton", "DumpFrameTimesButton"]:
 		assert_object(menu.get_node(SETTINGS + name)).is_instanceof(Button)
@@ -43,3 +44,26 @@ func test_theme_bundles_fonts_and_switch_icons() -> void:
 	assert_bool(theme.has_icon("checked", "CheckButton")).is_true()
 	assert_bool(theme.has_icon("unchecked", "CheckButton")).is_true()
 	assert_bool(theme.has_stylebox("focus", "Button")).is_true()
+
+func test_units_toggle_switches_the_display_units() -> void:
+	var saved_path := Units.settings_path
+	Units.settings_path = "user://_test_pause_units.json"
+	Units.set_units(Units.METRIC)
+	var menu := _make_menu()
+	var toggle: CheckButton = menu.get_node(SETTINGS + "UnitsToggle")
+	assert_bool(toggle.button_pressed).is_false()
+	toggle.button_pressed = true
+	assert_bool(Units.is_us()).override_failure_message("the toggle switches to US").is_true()
+	toggle.button_pressed = false
+	assert_bool(Units.is_us()).is_false()
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(Units.settings_path))
+	Units.settings_path = saved_path
+	Units.reset()
+
+func test_toggles_keep_their_outline_under_the_cursor() -> void:
+	var theme := InterfaceTheme.create()
+	for type in ["Button", "CheckButton"]:
+		var style := theme.get_stylebox("hover_pressed", type) as StyleBoxFlat
+		assert_object(style).is_not_null()
+		assert_int(style.border_width_left).is_greater(0)
+		assert_object(style.border_color).is_equal(InterfaceTheme.ACCENT)

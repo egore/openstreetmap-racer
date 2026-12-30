@@ -1,16 +1,22 @@
 extends CanvasLayer
 
+## The one menu for both pausing and tuning the game: every option lives here.
+
 const InterfaceTheme := preload("res://scripts/interface_theme.gd")
+const Units := preload("res://scripts/units.gd")
+
+@onready var _units_toggle: CheckButton = $CenterContainer/Panel/Margin/Columns/Settings/UnitsToggle
 
 func _ready() -> void:
 	$CenterContainer.theme = InterfaceTheme.create()
 	var resume: Button = $CenterContainer/Panel/Margin/Columns/Settings/ResumeButton
-	resume.add_theme_stylebox_override("normal", InterfaceTheme.panel(InterfaceTheme.ACCENT, InterfaceTheme.ACCENT, 12))
-	resume.add_theme_stylebox_override("hover", InterfaceTheme.panel(Color("e4ff92"), InterfaceTheme.ACCENT, 12))
-	resume.add_theme_color_override("font_color", InterfaceTheme.INK)
-	resume.add_theme_color_override("font_hover_color", InterfaceTheme.INK)
-	resume.add_theme_color_override("font_focus_color", InterfaceTheme.INK)
+	InterfaceTheme.style_primary(resume, 24)
+	_units_toggle.button_pressed = Units.is_us()
+	_units_toggle.toggled.connect(_on_units_toggled)
 	visibility_changed.connect(_focus_resume)
+
+func _on_units_toggled(us: bool) -> void:
+	Units.set_units(Units.US if us else Units.METRIC)
 
 func _focus_resume() -> void:
 	if not visible:

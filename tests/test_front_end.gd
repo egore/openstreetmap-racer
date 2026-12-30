@@ -11,7 +11,6 @@ const StubWorldScript := preload("res://tests/fixtures/stub_world.gd")
 const STUB_WORLD := "res://tests/fixtures/stub_world.tscn"
 const RunSessionScript := preload("res://scripts/run_session.gd")
 const ProfileStoreScript := preload("res://scripts/profile_store.gd")
-const Units := preload("res://scripts/units.gd")
 const LocationStoreScript := preload("res://scripts/location_store.gd")
 
 var _previous_scene: Node
@@ -123,24 +122,6 @@ func test_title_menu_clears_the_footer() -> void:
 	var quit_bottom: float = title.quit_button.get_global_rect().end.y
 	# The controls line sits 40 px above the bottom edge.
 	assert_float(quit_bottom).is_less_equal(720.0 - 40.0)
-
-
-func test_title_options_switch_the_units() -> void:
-	var saved_path := Units.settings_path
-	Units.settings_path = "user://_test_title_units.json"
-	Units.set_units(Units.METRIC)
-	var title := _make_title("user://_test_no_profile.cfg")
-	await _frames(2)
-	assert_bool(title.options_panel.visible).is_false()
-	title.options_button.pressed.emit()
-	assert_bool(title.options_panel.visible).is_true()
-	assert_str(title.units_button.text).contains("Metric")
-	title.units_button.pressed.emit()
-	assert_bool(Units.is_us()).override_failure_message("the toggle switches to US").is_true()
-	assert_str(title.units_button.text).contains("US")
-	DirAccess.remove_absolute(ProjectSettings.globalize_path(Units.settings_path))
-	Units.settings_path = saved_path
-	Units.reset()
 
 
 func test_title_map_chooser_lists_the_sample_map() -> void:

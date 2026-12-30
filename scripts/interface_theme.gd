@@ -57,15 +57,27 @@ static func create() -> Theme:
 	theme.set_color("font_pressed_color", "Button", ACCENT)
 	theme.set_stylebox("panel", "PanelContainer", panel(INK))
 	for type in ["Button", "CheckButton"]:
-		theme.set_stylebox("normal", type, panel(Color("1b272b"), Color("344448"), 12))
-		theme.set_stylebox("hover", type, panel(Color("29383c"), Color("8a9b79"), 12))
-		theme.set_stylebox("pressed", type, panel(Color("27352a"), ACCENT, 12))
+		var states := {
+			"normal": panel(Color("1b272b"), Color("344448"), 12),
+			"hover": panel(Color("29383c"), Color("8a9b79"), 12),
+			"pressed": panel(Color("27352a"), ACCENT, 12),
+			# A switched-on toggle under the cursor reads "hover_pressed", which
+			# would otherwise be empty and drop the outline entirely.
+			"hover_pressed": panel(Color("2e4231"), ACCENT, 12),
+		}
+		for state: String in states:
+			var style: StyleBoxFlat = states[state]
+			if type == "CheckButton":
+				style.content_margin_top = 7
+				style.content_margin_bottom = 7
+			theme.set_stylebox(state, type, style)
 		var focus := panel(Color(0, 0, 0, 0), ACCENT, 0)
 		focus.set_border_width_all(2)
 		theme.set_stylebox("focus", type, focus)
 		theme.set_color("font_color", type, PAPER)
 		theme.set_color("font_hover_color", type, PAPER)
 		theme.set_color("font_pressed_color", type, PAPER)
+		theme.set_color("font_hover_pressed_color", type, PAPER)
 		theme.set_color("font_focus_color", type, PAPER)
 	for icon in ["checked", "checked_mirrored"]:
 		theme.set_icon(icon, "CheckButton", preload("res://assets/ui/toggle-on.svg"))
