@@ -241,6 +241,13 @@ All four steps are in.
   raised road deck (within 6 m of its edge for at least half its length) takes
   the deck's height there, so separately mapped sidewalks split at stairs or
   crossings stay on the bridge instead of dropping to the ground at every split.
+- **Footbridges.** A run of footways, paths, cycleways or steps may climb at
+  0.7 (a flight of steps) instead of 6 %, so a short footbridge over a street
+  reaches the clearance instead of blocking the road a metre above it.
+- **Junction pins.** Only nodes where streets meet in a junction cap hold a deck
+  down; a footpath joining a bridge mid-span does not.
+- **Piers.** Piers keep 1 m clear of every street and railway on the ground
+  below; a rejected pier moves on along the deck.
 - **Skyways.** A covered footway bridge across a street (`bridge=covered` or
   `covered=yes`) hangs one storey (6 m) up for its whole length, with no ramps,
   piers, parapets or colliders, so cars drive underneath it.
