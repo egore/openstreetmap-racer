@@ -273,6 +273,10 @@ const _NEAR_MISS_PROBE_BASE := 6.0
 ## its wheels: a VehicleBody3D frozen in ground contact reports NaN wheel rpm.
 var input_locked: bool = false
 
+var _replaying: bool = false
+var _replay_velocity := Vector3.ZERO
+var _replay_saved: Dictionary = {}
+
 ## Breadcrumbs of recent safe driving, used by recover(). Preloaded rather than
 ## referenced by class_name so it resolves before the global class cache does.
 const RecoveryTrackerScript := preload("res://scripts/recovery_tracker.gd")
@@ -361,6 +365,101 @@ func reset_kudos() -> void:
 
 func get_kudos() -> int:
 	return _kudos.get_kudos()
+
+
+# ─── Replay ──────────────────────────────────────────────────────────────────
+# A recorded run is played back by holding the car as a puppet: its body goes
+# where the recording says, its wheels and steering wheel turn as recorded, and
+# its camera, instruments and engine note follow as in a live drive. The
+# physics body is not frozen (a VehicleBody3D frozen in ground contact reports
+# NaN wheel rpm, see input_locked); it is made inert instead, with no gravity
+# and no collision, so its wheels touch nothing and it can be released again
+# afterwards.
+
+## Front wheel angle (rad), for recording.
+func steering_angle() -> float:
+	return front_left_wheel.steering
+
+
+## Each wheel's hub relative to the body (front left, front right, rear left,
+## rear right), for recording.
+func wheel_hubs() -> Array[Transform3D]:
+	var to_local := global_transform.affine_inverse()
+	var hubs: Array[Transform3D] = []
+	for wheel: VehicleWheel3D in [front_left_wheel, front_right_wheel, rear_left_wheel, rear_right_wheel]:
+		hubs.append(to_local * _hub_global(wheel))
+	return hubs
+
+
+func is_replaying() -> bool:
+	return _replaying
+
+
+## Stop driving and become a puppet that show_replay_pose() moves.
+func begin_replay() -> void:
+	if _replaying:
+		return
+	_replaying = true
+	_replay_saved = {
+		"layer": collision_layer, "mask": collision_mask, "gravity": gravity_scale,
+		"locked": input_locked}
+	collision_layer = 0
+	collision_mask = 0
+	gravity_scale = 0.0
+	linear_velocity = Vector3.ZERO
+	angular_velocity = Vector3.ZERO
+	_replay_velocity = Vector3.ZERO
+	_camera_shake.trauma = 0.0
+	input_locked = true
+	set_engine_muted(false)
+
+
+## Give the body back to the physics, where it stands.
+func end_replay() -> void:
+	if not _replaying:
+		return
+	_replaying = false
+	collision_layer = _replay_saved["layer"]
+	collision_mask = _replay_saved["mask"]
+	gravity_scale = _replay_saved["gravity"]
+	linear_velocity = Vector3.ZERO
+	angular_velocity = Vector3.ZERO
+	_replay_velocity = Vector3.ZERO
+	input_locked = _replay_saved["locked"]
+	_snap_camera_pivot()
+
+
+## Hold the car at a recorded pose. `hubs` are the wheel poses relative to the
+## body (see wheel_hubs), `velocity` is what the instruments and the engine note
+## are told, and `delta` is the time since the last pose, which the chase camera
+## follows over. With `snap` the camera jumps to the car instead (after a seek).
+func show_replay_pose(pose: Transform3D, velocity: Vector3, steering: float,
+		hubs: Array[Transform3D], delta: float, snap: bool = false) -> void:
+	if not _replaying:
+		return
+	global_transform = pose
+	linear_velocity = Vector3.ZERO
+	angular_velocity = Vector3.ZERO
+	_replay_velocity = velocity
+	var meshes: Array[Node3D] = [
+		front_left_wheel_mesh, front_right_wheel_mesh, rear_left_wheel_mesh, rear_right_wheel_mesh]
+	for i: int in mini(meshes.size(), hubs.size()):
+		_place_wheel_mesh(meshes[i], pose * hubs[i])
+	if _steering_wheel != null:
+		_steering_wheel.basis = _steering_wheel_rest * Basis(Vector3.FORWARD, steering * STEERING_WHEEL_RATIO)
+	if snap:
+		_snap_camera_pivot()
+	else:
+		_update_camera_pivot(delta)
+	_update_camera_effects(delta)
+	_broadcast_speed()
+	_update_gear(velocity.dot(global_transform.basis.z))
+
+
+## The velocity the car is moving at as far as the camera and instruments are
+## concerned: the recorded one while it plays a replay.
+func observed_velocity() -> Vector3:
+	return _replay_velocity if _replaying else linear_velocity
 
 
 ## VehicleWheel3D caches the suspension mount when it enters the tree. Choose
@@ -744,6 +843,8 @@ func _set_rear_friction(lowered: bool) -> void:
 	rear_right_wheel.wheel_friction_slip = grip
 
 func _physics_process(_delta: float) -> void:
+	if _replaying:
+		return
 	var forward_input := Input.get_action_strength("move_forward")
 	var reverse_input := Input.get_action_strength("move_backward")
 	var steer_input := Input.get_action_strength("steer_left") - Input.get_action_strength("steer_right")
@@ -1006,22 +1107,33 @@ func _sync_wheel_meshes() -> void:
 
 
 func _sync_wheel_mesh(wheel: VehicleWheel3D, wheel_mesh: Node3D) -> void:
-	# VehicleWheel3D.transform is expressed in the VehicleBody's local space and is
-	# unscaled, while the mesh nodes live under CarMesh (scaled 0.6 + offset). Driving
-	# them through global space avoids the parent-scale mismatch that made the wheels
-	# float above the body and stick out the top.
-	var wheel_global := global_transform * wheel.transform
-	# spin carries the rest orientation + parent CarMesh scale; the physics basis is
-	# orthonormalized so it only adds rotation (steering/roll) and never re-scales.
-	var spin: Basis = _wheel_mesh_rotations.get(wheel_mesh.name, Basis.IDENTITY)
+	_place_wheel_mesh(wheel_mesh, _hub_global(wheel))
+
+
+## Where a wheel's hub is, in world space, as an upright rotation and a position.
+##
+## VehicleWheel3D.transform is expressed in the VehicleBody's local space and is
+## unscaled, while the mesh nodes live under CarMesh (scaled 0.6 + offset). Driving
+## them through global space avoids the parent-scale mismatch that made the wheels
+## float above the body and stick out the top.
+func _hub_global(wheel: VehicleWheel3D) -> Transform3D:
+	var hub := global_transform * wheel.transform
 	# Under load the suspension transform can put the tyre below its ray hit.
 	# Lift the visual hub along the suspension axis, preserving track and spin.
 	if wheel.is_in_contact():
 		var up := global_basis.y
-		var clearance := up.dot(wheel_global.origin - wheel.get_contact_point())
-		wheel_global.origin += up * clampf(wheel.wheel_radius - clearance, 0.0, wheel.suspension_travel)
-	wheel_mesh.global_position = wheel_global.origin
-	wheel_mesh.global_basis = wheel_global.basis.orthonormalized() * spin
+		var clearance := up.dot(hub.origin - wheel.get_contact_point())
+		hub.origin += up * clampf(wheel.wheel_radius - clearance, 0.0, wheel.suspension_travel)
+	hub.basis = hub.basis.orthonormalized()
+	return hub
+
+
+func _place_wheel_mesh(wheel_mesh: Node3D, hub: Transform3D) -> void:
+	# spin carries the rest orientation + parent CarMesh scale; the physics basis is
+	# orthonormalized so it only adds rotation (steering/roll) and never re-scales.
+	var spin: Basis = _wheel_mesh_rotations.get(wheel_mesh.name, Basis.IDENTITY)
+	wheel_mesh.global_position = hub.origin
+	wheel_mesh.global_basis = hub.basis * spin
 
 
 func _camera_target_yaw() -> float:
@@ -1080,14 +1192,14 @@ func _update_camera_effects(delta: float) -> void:
 	# 2) FOV kick: widen the field of view with speed for a sense of speed, easing
 	# toward the target so it never snaps. Uses forward speed magnitude so reversing
 	# fast doesn't count.
-	var speed_kmh := linear_velocity.length() * 3.6
+	var speed_kmh := observed_velocity().length() * 3.6
 	var kick := clampf(speed_kmh / _FOV_KICK_FULL_SPEED_KMH, 0.0, 1.0) * _FOV_KICK_MAX_DEGREES
 	var target_fov := _camera_rest_fov + kick
 	camera.fov = lerpf(camera.fov, target_fov, clampf(delta * _FOV_KICK_LERP, 0.0, 1.0))
 
 
 func _broadcast_speed() -> void:
-	var speed_kmh: float = linear_velocity.length() * 3.6
+	var speed_kmh: float = observed_velocity().length() * 3.6
 	speed_changed.emit(speed_kmh)
 
 

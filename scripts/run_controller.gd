@@ -23,10 +23,18 @@ const CheckpointMarkersScript := preload("res://scripts/checkpoint_markers.gd")
 const TrafficRoadNetworkScript := preload("res://scripts/traffic/traffic_road_network.gd")
 const Units := preload("res://scripts/units.gd")
 const NavigationScript := preload("res://scripts/navigation.gd")
+const LocationStoreScript := preload("res://scripts/location_store.gd")
+const ReplayRecorderScript := preload("res://scripts/replay/replay_recorder.gd")
+const ReplayPlayerScript := preload("res://scripts/replay/replay_player.gd")
+const ReplayStoreScript := preload("res://scripts/replay/replay_store.gd")
+const ReplayDataScript := preload("res://scripts/replay/replay_data.gd")
 
 ## The player chose to keep driving without the clock (or no course could be
 ## planned); main drops back to free drive and frees this node.
 signal free_drive_requested
+## A replay started or ended: the world is showing a recorded run instead of the
+## one being driven, so the driving HUD has nothing to say.
+signal replay_changed(active: bool)
 
 var mode: RunSessionScript.Mode = RunSessionScript.Mode.KUDOS_ATTACK
 var car: CarController
@@ -34,6 +42,11 @@ var car: CarController
 var road_network: TrafficRoadNetworkScript
 ## Optional: shows the sprint course.
 var minimap: Minimap
+## The map being driven. Records and replays are kept per map.
+var location: String = LocationStoreScript.DEFAULT
+## Optional: the live traffic, which is recorded into the replay and taken out of
+## the game while one plays.
+var traffic: TrafficManager = null
 var session := RunSessionScript.new()
 ## Where records go. Tests point this at a scratch file before _ready.
 var profile_path: String = ProfileStoreScript.DEFAULT_PATH
@@ -49,6 +62,14 @@ var _markers: CheckpointMarkersScript
 var _checkpoints: CheckpointTrackerScript
 var _start_position: Vector3
 var _start_forward: Vector3
+var _recorder: ReplayRecorderScript
+## The run just finished, kept until the next one starts, and the results card
+## that offers it, to put back when a replay ends.
+var _last_replay: ReplayDataScript = null
+var _card: Dictionary = {}
+var _player: ReplayPlayerScript = null
+## Where the car stood when the run ended; a replay moves it and it goes back.
+var _finish_pose := Transform3D.IDENTITY
 
 
 func _ready() -> void:
@@ -70,6 +91,13 @@ func _ready() -> void:
 	_results.retry_pressed.connect(_on_retry)
 	_results.free_drive_pressed.connect(_on_free_drive)
 	_results.main_menu_pressed.connect(SceneFlowScript.go_to_title.bind(get_tree()))
+	_results.replay_pressed.connect(_on_watch_replay)
+	_results.best_replay_pressed.connect(_on_watch_best_replay)
+	_recorder = ReplayRecorderScript.new()
+	_recorder.name = "ReplayRecorder"
+	_recorder.car = car
+	_recorder.traffic = traffic
+	add_child(_recorder)
 	_update_clock(0.0)
 
 
@@ -92,6 +120,12 @@ func begin() -> void:
 ## True while the results card is up; the pause menu stays shut meanwhile.
 func is_showing_results() -> bool:
 	return _results.visible
+
+
+## True while a run's screens are up, the results card or a replay of the run;
+## the pause menu stays shut meanwhile.
+func owns_screen() -> bool:
+	return _results.visible or _player != null
 
 
 func record_event(label: String, amount: int, is_penalty: bool) -> void:
@@ -120,6 +154,8 @@ func _start_run() -> void:
 	car.teleport(_start_position, _start_forward)
 	car.input_locked = true
 	car.reset_kudos()
+	_recorder.discard()
+	_last_replay = null
 	session.start()
 	if _checkpoints != null:
 		_checkpoints.reset()
@@ -137,6 +173,8 @@ func _process(delta: float) -> void:
 			car.reset_kudos()
 			car.input_locked = false
 			_hud.show_go()
+			_recorder.start({
+				"location": location, "mode": RunSessionScript.mode_name(mode)})
 		RunSessionScript.Cue.FINISHED:
 			_finish()
 			return
@@ -191,16 +229,35 @@ func _finish() -> void:
 		else _attack_card(profile)
 	profile.add_distance(session.distance_m)
 	profile.save()
+	_keep_replay(card)
+	_card = card
+	_finish_pose = car.global_transform
 	get_tree().paused = true
 	car.set_engine_muted(true)
 	Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
 	_results.present(card)
 
 
+## Keep the replay of the run that just ended, and the best run's when it is a
+## different one: a new best replaces the saved replay, and the card offers
+## whichever replays can be watched.
+func _keep_replay(card: Dictionary) -> void:
+	_last_replay = _recorder.stop()
+	var key: String = card["record_key"]
+	var had_best := ReplayStoreScript.exists(key)
+	if _last_replay != null:
+		_last_replay.meta["result"] = card["value"]
+		if card["is_new_best"]:
+			ReplayStoreScript.save(key, _last_replay)
+	card["replay"] = _last_replay != null
+	card["best_replay"] = had_best and not card["is_new_best"]
+
+
 func _attack_card(profile: ProfileStoreScript) -> Dictionary:
-	var key := RunSessionScript.record_key(mode)
+	var key := RunSessionScript.record_key(mode, "", location)
 	var previous_best := profile.best_score(key)
 	return {
+		"record_key": key,
 		"eyebrow": "%s  /  RESULTS" % RunSessionScript.mode_name(mode),
 		"headline": "TIME'S UP.",
 		"caption": "KUDOS",
@@ -219,10 +276,12 @@ func _attack_card(profile: ProfileStoreScript) -> Dictionary:
 
 
 func _sprint_card(profile: ProfileStoreScript) -> Dictionary:
-	var key := RunSessionScript.record_key(mode, route.id)
+	var key := RunSessionScript.record_key(mode, route.id, location)
+	profile.adopt_time_record(RunSessionScript.record_key(mode, route.id), key)
 	var previous_best := profile.best_time(key)
 	var average_kmh := route.length / maxf(session.elapsed, 0.001) * 3.6
 	return {
+		"record_key": key,
 		"eyebrow": "%s  /  RESULTS" % RunSessionScript.mode_name(mode),
 		"headline": "FINISHED.",
 		"caption": "TIME",
@@ -261,3 +320,49 @@ func _on_retry() -> void:
 func _on_free_drive() -> void:
 	_close_results()
 	free_drive_requested.emit()
+
+
+func _on_watch_replay() -> void:
+	_watch(_last_replay, "YOUR RUN")
+
+
+func _on_watch_best_replay() -> void:
+	_watch(ReplayStoreScript.load_replay(_card.get("record_key", "")), "BEST RUN")
+
+
+## Play `data` in the world, over the results card, until the player goes back.
+func _watch(data: ReplayDataScript, label: String) -> void:
+	if data == null or _player != null:
+		return
+	_results.visible = false
+	_hud.visible = false
+	if _navigation != null:
+		_navigation.visible = false
+	get_tree().paused = false
+	_player = ReplayPlayerScript.new()
+	_player.data = data
+	_player.car = car
+	_player.traffic = traffic
+	_player.title = "REPLAY  /  %s  /  %s" % [RunSessionScript.mode_name(mode), label]
+	_player.exited.connect(_on_replay_exited)
+	add_child(_player)
+	replay_changed.emit(true)
+
+
+func _on_replay_exited() -> void:
+	if _player == null:
+		return
+	var player := _player
+	_player = null
+	# Leaving the tree hands the car and the live traffic back.
+	remove_child(player)
+	player.queue_free()
+	car.teleport(_finish_pose.origin, _finish_pose.basis.z)
+	_hud.visible = true
+	if _navigation != null:
+		_navigation.visible = true
+	get_tree().paused = true
+	car.set_engine_muted(true)
+	Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
+	_results.present(_card)
+	replay_changed.emit(false)

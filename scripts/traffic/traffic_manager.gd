@@ -871,6 +871,25 @@ func _count_cars_on_road(road: TrafficRoadNetwork.Road) -> int:
 	return count
 
 
+## The pooled cars. A car's index is stable for as long as it lives, which is
+## what a replay records it under.
+func cars() -> Array[TrafficCar]:
+	return _cars
+
+
+## Take all traffic out of the game, or put it back: hidden, undetailed and not
+## processing. A replay draws the recorded traffic itself, so the live cars must
+## neither be seen nor go on driving (and hitting things) behind it. Cars come
+## back where they were, and the level of detail picks them up again.
+func set_suspended(suspended: bool) -> void:
+	process_mode = Node.PROCESS_MODE_DISABLED if suspended else Node.PROCESS_MODE_PAUSABLE
+	visible = not suspended
+	for c: TrafficCar in _cars:
+		if suspended:
+			c.set_detailed(false)
+		c.process_mode = Node.PROCESS_MODE_DISABLED if suspended else Node.PROCESS_MODE_PAUSABLE
+
+
 ## Number of live traffic cars (for the HUD / debugging / tests).
 func car_count() -> int:
 	return _cars.size()

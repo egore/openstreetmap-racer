@@ -8,10 +8,16 @@ const InterfaceTheme := preload("res://scripts/interface_theme.gd")
 signal retry_pressed
 signal free_drive_pressed
 signal main_menu_pressed
+signal replay_pressed
+signal best_replay_pressed
 
 var retry_button: Button
 var free_drive_button: Button
 var main_menu_button: Button
+var replay_button: Button
+var best_replay_button: Button
+
+var replay_row: HBoxContainer
 
 var _eyebrow: Label
 var _headline: Label
@@ -29,11 +35,15 @@ func _ready() -> void:
 	retry_button.pressed.connect(retry_pressed.emit)
 	free_drive_button.pressed.connect(free_drive_pressed.emit)
 	main_menu_button.pressed.connect(main_menu_pressed.emit)
+	replay_button.pressed.connect(replay_pressed.emit)
+	best_replay_button.pressed.connect(best_replay_pressed.emit)
 
 
 ## Show the card. `card` holds: eyebrow, headline ("TIME'S UP."), caption and
 ## value (the result, e.g. "KUDOS" / "12,345"), is_new_best, best (text shown
-## when it isn't a new best), and stats: an array of [title, value] pairs.
+## when it isn't a new best), stats: an array of [title, value] pairs, and
+## replay / best_replay: whether this run's replay, and the saved best run's, can
+## be watched (each button is hidden when not).
 func present(card: Dictionary) -> void:
 	_eyebrow.text = card.get("eyebrow", "")
 	_headline.text = card.get("headline", "")
@@ -52,6 +62,9 @@ func present(card: Dictionary) -> void:
 	for stat: Array in card.get("stats", []):
 		_add_stat(stat[0], stat[1])
 
+	replay_button.visible = card.get("replay", false)
+	best_replay_button.visible = card.get("best_replay", false)
+	replay_row.visible = replay_button.visible or best_replay_button.visible
 	visible = true
 	retry_button.grab_focus.call_deferred()
 
@@ -155,6 +168,17 @@ func _build_ui() -> void:
 	retry_button.text = "RUN IT BACK  →"
 	InterfaceTheme.style_primary(retry_button, 24)
 	right.add_child(retry_button)
+
+	replay_row = HBoxContainer.new()
+	replay_row.name = "ReplayRow"
+	replay_row.add_theme_constant_override("separation", 8)
+	right.add_child(replay_row)
+	replay_button = _secondary_button("Watch replay")
+	replay_button.name = "ReplayButton"
+	replay_row.add_child(replay_button)
+	best_replay_button = _secondary_button("Watch best run")
+	best_replay_button.name = "BestReplayButton"
+	replay_row.add_child(best_replay_button)
 
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 8)

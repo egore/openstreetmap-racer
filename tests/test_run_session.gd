@@ -135,6 +135,30 @@ func test_race_time_shows_truncated_tenths() -> void:
 	assert_str(RunSessionScript.format_race_time(59.99)).is_equal("0:59.9")
 
 
+func test_records_are_kept_per_map() -> void:
+	var attack := RunSessionScript.Mode.KUDOS_ATTACK
+	# The sample map keeps the keys records were saved under before maps were told apart.
+	assert_str(RunSessionScript.record_key(attack)).is_equal("kudos_attack")
+	assert_str(RunSessionScript.record_key(attack, "", "default")).is_equal("kudos_attack")
+	assert_str(RunSessionScript.record_key(attack, "", "Paris")).is_equal("kudos_attack@Paris")
+	assert_str(RunSessionScript.record_key(attack, "", "Paris")) \
+		.is_not_equal(RunSessionScript.record_key(attack, "", "Rome"))
+	assert_str(RunSessionScript.record_key(RunSessionScript.Mode.SPRINT, "12_34", "Paris")) \
+		.is_equal("sprint_12_34@Paris")
+
+
+func test_a_sprint_key_belongs_to_one_map_whatever_the_course() -> void:
+	assert_bool(RunSessionScript.is_sprint_key("sprint_12_34")).is_true()
+	assert_bool(RunSessionScript.is_sprint_key("sprint_12_34", "default")).is_true()
+	assert_bool(RunSessionScript.is_sprint_key("sprint_12_34@Paris")).is_false()
+	assert_bool(RunSessionScript.is_sprint_key("sprint_1_2@Paris", "Paris")).is_true()
+	assert_bool(RunSessionScript.is_sprint_key("sprint_9_9@Paris", "Paris")).is_true()
+	assert_bool(RunSessionScript.is_sprint_key("sprint_1_2@Paris", "Rome")).is_false()
+	assert_bool(RunSessionScript.is_sprint_key("sprint_1_2", "Paris")).is_false()
+	assert_bool(RunSessionScript.is_sprint_key("kudos_attack@Paris", "Paris")).is_false()
+	assert_bool(RunSessionScript.is_sprint_key("sprint_1_2@a@b", "a@b")).is_true()
+
+
 func test_sprint_records_are_kept_per_course() -> void:
 	assert_str(RunSessionScript.record_key(RunSessionScript.Mode.SPRINT, "12_34")).is_equal("sprint_12_34")
 	assert_str(RunSessionScript.mode_name(RunSessionScript.Mode.SPRINT)).is_equal("CHECKPOINT SPRINT")

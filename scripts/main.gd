@@ -19,6 +19,7 @@ const RunControllerScript := preload("res://scripts/run_controller.gd")
 const GrassFieldScript := preload("res://scripts/grass_field.gd")
 const SprintRouteScript := preload("res://scripts/sprint_route.gd")
 const NavigationScript := preload("res://scripts/navigation.gd")
+const LocationStoreScript := preload("res://scripts/location_store.gd")
 
 ## Free-drive destinations (N) are planned this far away, in metres of driving.
 const DESTINATION_MIN_DISTANCE := 900.0
@@ -142,8 +143,11 @@ func _ready() -> void:
 		_run.mode = game_mode
 		_run.car = car
 		_run.minimap = $HUD/Minimap
+		_run.location = LocationStoreScript.selected()
+		_run.traffic = traffic_manager
 		add_child(_run)
 		car.kudos_event.connect(_run.record_event)
+		_run.replay_changed.connect(_on_replay_changed)
 		_run.free_drive_requested.connect(_on_run_abandoned)
 	_update_mode_labels()
 
@@ -240,8 +244,11 @@ func _process(delta: float) -> void:
 		return
 	if _navigation != null:
 		_navigation.update(car.global_position)
-	# The results card owns the screen (and the pause) until it's dismissed.
-	if _run != null and _run.is_showing_results():
+	# The results card, and a replay of the run, own the screen (and the pause)
+	# until they are dismissed.
+	if _run != null and _run.owns_screen():
+		if car.is_replaying():
+			speed_blur.update_speed(car.observed_velocity().length() * 3.6, delta)
 		return
 
 	if Input.is_action_just_pressed("ui_cancel"):
@@ -445,6 +452,13 @@ func plan_destination() -> bool:
 	# Only the destination is marked; the checkpoints are a sprint's business.
 	$HUD/Minimap.set_route(route.points, PackedVector3Array([route.points[route.points.size() - 1]]))
 	return true
+
+
+## A replay of the run started or ended: the kudos readouts are the live run's,
+## which a replay does not play.
+func _on_replay_changed(active: bool) -> void:
+	for readout: Control in [kudos_label, combo_label, kudos_popup]:
+		readout.visible = not active
 
 
 ## The player left a timed run for free drive: drop the clock, keep the world.

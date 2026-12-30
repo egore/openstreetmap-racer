@@ -58,3 +58,42 @@ func test_only_a_faster_time_is_a_new_best() -> void:
 	assert_float(p.best_time("sprint_a")).is_equal_approx(70.2, 0.0001)
 	assert_float(p.best_time("sprint_b")).is_equal(0.0)
 	assert_int(p.runs("sprint_a")).is_equal(3)
+
+
+func test_the_best_time_can_be_found_across_courses() -> void:
+	var p := ProfileStoreScript.new(PATH)
+	p.submit_time("sprint_1_2@Paris", 90.0)
+	p.submit_time("sprint_3_4@Paris", 75.0)
+	p.submit_time("sprint_3_4@Paris", 80.0)
+	p.submit_time("sprint_5_6@Rome", 60.0)
+	p.submit_score("kudos_attack@Paris", 999)
+	var paris := func(key: String) -> bool: return key.ends_with("@Paris") and key.begins_with("sprint_")
+	assert_float(p.best_time_where(paris)).is_equal_approx(75.0, 0.0001)
+	assert_int(p.runs_where(paris)).is_equal(3)
+	var nowhere := func(_key: String) -> bool: return false
+	assert_float(p.best_time_where(nowhere)).is_equal(0.0)
+	assert_int(p.runs_where(nowhere)).is_equal(0)
+
+
+func test_an_old_time_record_can_be_adopted_under_a_new_key() -> void:
+	var p := ProfileStoreScript.new(PATH)
+	p.submit_time("sprint_1_2", 75.0)
+	p.submit_time("sprint_1_2", 70.0)
+	p.adopt_time_record("sprint_1_2", "sprint_1_2@Paris")
+	assert_float(p.best_time("sprint_1_2@Paris")).is_equal_approx(70.0, 0.0001)
+	assert_int(p.runs("sprint_1_2@Paris")).is_equal(2)
+	assert_float(p.best_time("sprint_1_2")).is_equal(0.0)
+	assert_int(p.runs("sprint_1_2")).is_equal(0)
+
+
+func test_adopting_never_overwrites_a_record_or_invents_one() -> void:
+	var p := ProfileStoreScript.new(PATH)
+	p.submit_time("sprint_1_2", 70.0)
+	p.submit_time("sprint_1_2@Paris", 99.0)
+	p.adopt_time_record("sprint_1_2", "sprint_1_2@Paris")
+	assert_float(p.best_time("sprint_1_2@Paris")).is_equal_approx(99.0, 0.0001)
+	assert_float(p.best_time("sprint_1_2")).is_equal_approx(70.0, 0.0001)
+	p.adopt_time_record("sprint_9_9", "sprint_9_9@Paris")
+	assert_float(p.best_time("sprint_9_9@Paris")).is_equal(0.0)
+	p.adopt_time_record("sprint_1_2", "sprint_1_2")
+	assert_float(p.best_time("sprint_1_2")).is_equal_approx(70.0, 0.0001)

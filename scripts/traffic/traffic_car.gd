@@ -404,6 +404,20 @@ func is_detailed() -> bool:
 	return _detailed
 
 
+## Is the car on the road and drawn? (An unrouted car is parked out of sight.)
+func is_on_road() -> bool:
+	return _way_id != -1 and visible
+
+
+func is_braking() -> bool:
+	return _braking
+
+
+## Where the body model is drawn, size jitter included, for recording a replay.
+func model_transform() -> Transform3D:
+	return _mesh.global_transform
+
+
 func is_crashed() -> bool:
 	return _crashed
 

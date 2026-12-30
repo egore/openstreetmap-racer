@@ -8,17 +8,33 @@ const RunSessionScript := preload("res://scripts/run_session.gd")
 const ProfileStoreScript := preload("res://scripts/profile_store.gd")
 const CarFixture := preload("res://tests/fixtures/car_fixture.gd")
 const TrafficRoadNetwork := preload("res://scripts/traffic/traffic_road_network.gd")
+const ReplayStoreScript := preload("res://scripts/replay/replay_store.gd")
 const PROFILE := "user://_test_run_profile.cfg"
+const REPLAYS := "user://_test_run_replays"
+
+var _saved_replays: String
 
 
 func before_test() -> void:
-	DirAccess.remove_absolute(ProjectSettings.globalize_path(PROFILE))
+	_saved_replays = ReplayStoreScript.directory
+	ReplayStoreScript.directory = REPLAYS
+	_clear()
 
 
 func after_test() -> void:
 	get_tree().paused = false
 	Input.set_mouse_mode(Input.MOUSE_MODE_VISIBLE)
+	_clear()
+	ReplayStoreScript.directory = _saved_replays
+
+
+func _clear() -> void:
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(PROFILE))
+	var dir := DirAccess.open(REPLAYS)
+	if dir != null:
+		for file: String in dir.get_files():
+			dir.remove(file)
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(REPLAYS))
 
 
 func _setup(duration: float = 1.0) -> Array:
@@ -237,3 +253,168 @@ func test_a_sprint_without_a_course_falls_back_to_free_drive() -> void:
 	run.begin()
 	await get_tree().process_frame
 	assert_int(requested.size()).is_equal(1)
+
+
+# ─── Records per map ─────────────────────────────────────────────────────────
+
+func test_records_are_saved_under_the_map_that_was_driven() -> void:
+	var parts := _setup()
+	var run: RunControllerScript = parts[0]
+	run.location = "Paris"
+	run.begin()
+	run._process(3.5)
+	run._process(2.0)
+	get_tree().paused = false
+
+	var profile := ProfileStoreScript.new(PROFILE)
+	var paris := RunSessionScript.record_key(RunSessionScript.Mode.KUDOS_ATTACK, "", "Paris")
+	assert_int(profile.runs(paris)).is_equal(1)
+	assert_int(profile.runs(RunSessionScript.record_key(RunSessionScript.Mode.KUDOS_ATTACK))).is_equal(0)
+
+
+func test_a_sprint_time_is_saved_under_the_map_that_was_driven() -> void:
+	var parts := _setup_sprint()
+	var run: RunControllerScript = parts[0]
+	var car: CarController = parts[1]
+	run.location = "Paris"
+	run.begin()
+	run._process(3.5)
+	_drive_course(run, car)
+	get_tree().paused = false
+
+	var profile := ProfileStoreScript.new(PROFILE)
+	var key := RunSessionScript.record_key(RunSessionScript.Mode.SPRINT, run.route.id, "Paris")
+	assert_float(profile.best_time(key)).is_equal_approx(run.session.elapsed, 0.001)
+	assert_float(profile.best_time(RunSessionScript.record_key(RunSessionScript.Mode.SPRINT, run.route.id))) \
+		.is_equal(0.0)
+
+
+func test_a_sprint_record_from_before_maps_were_told_apart_carries_over() -> void:
+	var legacy := ProfileStoreScript.new(PROFILE)
+	var parts := _setup_sprint()
+	var run: RunControllerScript = parts[0]
+	var car: CarController = parts[1]
+	run.location = "Paris"
+	run.begin()
+	var course := run.route.id
+	legacy.submit_time(RunSessionScript.record_key(RunSessionScript.Mode.SPRINT, course), 5.0)
+	legacy.save()
+	run.session.start()
+	run._process(3.5)
+	_drive_course(run, car)
+	get_tree().paused = false
+
+	var profile := ProfileStoreScript.new(PROFILE)
+	var key := RunSessionScript.record_key(RunSessionScript.Mode.SPRINT, course, "Paris")
+	# The old, faster time is still the record, now under the map's key.
+	assert_float(profile.best_time(key)).is_equal_approx(5.0, 0.001)
+	assert_float(profile.best_time(RunSessionScript.record_key(RunSessionScript.Mode.SPRINT, course))).is_equal(0.0)
+	assert_str(run._results.get_best_text()).contains("0:05.0")
+
+
+# ─── Replays ─────────────────────────────────────────────────────────────────
+
+## Finish a sprint in `seconds` of run time (the clock is driven by hand).
+func _finish_sprint(run: RunControllerScript, car: CarController, seconds: float) -> void:
+	run.begin()
+	run._process(3.5)
+	for gate: Vector3 in run.route.checkpoints:
+		car.teleport(gate, Vector3.RIGHT)
+		run._process(seconds / run.route.checkpoints.size())
+	get_tree().paused = false
+
+
+func test_a_finished_run_offers_its_replay() -> void:
+	var parts := _setup()
+	var run: RunControllerScript = parts[0]
+	run.begin()
+	run._process(3.5)
+	run._process(2.0)
+	get_tree().paused = false
+
+	assert_bool(run._results.replay_button.visible).is_true()
+	assert_bool(run._results.best_replay_button.visible).is_false()
+	assert_int(run._last_replay.sample_count()).is_greater_equal(2)
+
+
+func test_a_new_best_saves_its_replay_and_a_slower_run_offers_it() -> void:
+	var parts := _setup_sprint()
+	var run: RunControllerScript = parts[0]
+	var car: CarController = parts[1]
+	var key := RunSessionScript.record_key(RunSessionScript.Mode.SPRINT, "")
+	_finish_sprint(run, car, 40.0)
+	key = RunSessionScript.record_key(RunSessionScript.Mode.SPRINT, run.route.id)
+
+	assert_bool(ReplayStoreScript.exists(key)).is_true()
+	assert_bool(run._results.replay_button.visible).is_true()
+	# This run is the best, so there is no other best run to offer.
+	assert_bool(run._results.best_replay_button.visible).is_false()
+
+	run._results.retry_pressed.emit()
+	_finish_sprint(run, car, 90.0)
+	assert_bool(run._results.replay_button.visible).is_true()
+	assert_bool(run._results.best_replay_button.visible).is_true()
+	# The slower run did not replace the saved best.
+	assert_str(ReplayStoreScript.load_replay(key).meta["result"]).starts_with("0:")
+
+
+func test_watching_a_replay_hands_the_screen_over_and_back() -> void:
+	var parts := _setup()
+	var run: RunControllerScript = parts[0]
+	var car: CarController = parts[1]
+	run.begin()
+	run._process(3.5)
+	car.teleport(Vector3(50, 0, 50), Vector3.RIGHT)
+	run._process(2.0)
+	var finish_position := car.global_position
+	var changes: Array[bool] = []
+	run.replay_changed.connect(func(active: bool) -> void: changes.append(active))
+
+	run._results.replay_pressed.emit()
+
+	assert_bool(run.owns_screen()).is_true()
+	assert_bool(run.is_showing_results()).is_false()
+	assert_bool(get_tree().paused).is_false()
+	assert_bool(car.is_replaying()).is_true()
+	assert_bool(run._hud.visible).is_false()
+	run._player._process(0.1)
+
+	run._player.exited.emit()
+	assert_bool(run.owns_screen()).is_true()
+	assert_bool(run.is_showing_results()).is_true()
+	assert_bool(get_tree().paused).is_true()
+	assert_bool(car.is_replaying()).is_false()
+	assert_bool(run._hud.visible).is_true()
+	assert_vector(car.global_position).is_equal_approx(finish_position, Vector3.ONE * 0.01)
+	assert_array(changes).is_equal([true, false])
+	get_tree().paused = false
+
+
+func test_the_best_run_can_be_watched_from_a_slower_one() -> void:
+	var parts := _setup_sprint()
+	var run: RunControllerScript = parts[0]
+	var car: CarController = parts[1]
+	_finish_sprint(run, car, 40.0)
+	run._results.retry_pressed.emit()
+	_finish_sprint(run, car, 90.0)
+
+	run._results.best_replay_pressed.emit()
+
+	assert_object(run._player).is_not_null()
+	assert_str(run._player.title).contains("BEST RUN")
+	assert_float(run._player.data.duration()).is_greater(0.0)
+	run._player.exited.emit()
+	get_tree().paused = false
+
+
+func test_the_next_run_starts_without_the_old_replay() -> void:
+	var parts := _setup()
+	var run: RunControllerScript = parts[0]
+	run.begin()
+	run._process(3.5)
+	run._process(2.0)
+	run._results.retry_pressed.emit()
+	assert_object(run._last_replay).is_null()
+	assert_bool(run._recorder.is_recording()).is_false()
+	run._process(3.5)
+	assert_bool(run._recorder.is_recording()).is_true()

@@ -22,6 +22,9 @@ func before_test() -> void:
 
 
 func after_test() -> void:
+	DirAccess.remove_absolute(ProjectSettings.globalize_path("user://_test_title_profile.cfg"))
+	if not _saved_settings_path.is_empty():
+		_restore_map()
 	# The loading screen makes the world the current scene; give the runner back.
 	StubWorldScript.hold = false
 	var current := get_tree().current_scene
@@ -89,6 +92,7 @@ func test_title_screen_offers_both_modes_and_focuses_the_run() -> void:
 
 
 func test_title_screen_shows_the_personal_best() -> void:
+	_use_map(LocationStoreScript.DEFAULT)
 	var path := "user://_test_title_profile.cfg"
 	var profile := ProfileStoreScript.new(path)
 	profile.submit_score("kudos_attack", 12345)
@@ -97,6 +101,54 @@ func test_title_screen_shows_the_personal_best() -> void:
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
 	assert_str(title.best_label.text).contains("12,345")
 	assert_str(title.best_label.text).contains("1 RUN")
+
+
+## Records are kept per map and per mode, so the title shows those of the map
+## that is chosen, and follows the choice.
+func test_title_screen_shows_the_records_of_the_chosen_map() -> void:
+	_use_map(LocationStoreScript.DEFAULT)
+	var path := "user://_test_title_profile.cfg"
+	var profile := ProfileStoreScript.new(path)
+	profile.submit_score("kudos_attack", 12345)
+	profile.submit_time("sprint_1_2", 83.4)
+	profile.submit_time("sprint_1_2", 80.2)
+	profile.submit_score("kudos_attack@Paris", 777)
+	profile.submit_time("sprint_7_8@Paris", 61.0)
+	profile.save()
+	var title := _make_title(path)
+	assert_str(title.best_label.text).contains("12,345")
+	assert_str(title.sprint_best_label.text).contains("1:20.2")
+	assert_str(title.sprint_best_label.text).contains("2 RUNS")
+
+	LocationStoreScript.select("Paris")
+	title._show_records()
+	assert_str(title.best_label.text).contains("777")
+	assert_str(title.best_label.text).not_contains("12,345")
+	assert_str(title.sprint_best_label.text).contains("1:01.0")
+
+	LocationStoreScript.select("Rome")
+	title._show_records()
+	assert_str(title.best_label.text).contains("THREE MINUTES")
+	assert_str(title.sprint_best_label.text).not_contains("RUN")
+
+
+var _saved_settings_path: String
+
+
+## Point the map choice at a scratch file and choose `location` in it, so the
+## title reads the records of a known map whatever the player has chosen.
+func _use_map(location: String) -> void:
+	_saved_settings_path = LocationStoreScript.settings_path
+	LocationStoreScript.settings_path = "user://_test_title_location.json"
+	LocationStoreScript.reset()
+	LocationStoreScript.select(location)
+
+
+func _restore_map() -> void:
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(LocationStoreScript.settings_path))
+	LocationStoreScript.settings_path = _saved_settings_path
+	LocationStoreScript.reset()
+	_saved_settings_path = ""
 
 
 func test_loading_screen_hands_the_mode_to_the_world() -> void:

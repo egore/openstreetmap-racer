@@ -15,6 +15,9 @@ enum State { IDLE, COUNTDOWN, RUNNING, FINISHED }
 ## What tick() wants the caller to act on this frame.
 enum Cue { NONE, GO, FINISHED }
 
+## The name LocationStore gives the sample map in data/map.osm.
+const SAMPLE_MAP := "default"
+
 ## Seconds of scored driving, or 0 for a run that ends on finish().
 var duration: float = 180.0
 ## Seconds of "3, 2, 1" before the run starts.
@@ -150,14 +153,32 @@ static func format_score(value: int) -> String:
 
 ## The key a mode's records are saved under in the profile.
 ## Sprints are keyed per course too (see SprintRoute.id), since a time on one
-## course says nothing about another.
-static func record_key(mode: Mode, course: String = "") -> String:
+## course says nothing about another, and every record is kept per map: a score
+## on one city says nothing about another. The sample map keeps the plain keys
+## it always had, so records from before maps were told apart still count.
+static func record_key(mode: Mode, course: String = "", location: String = SAMPLE_MAP) -> String:
+	var key := "free_drive"
 	match mode:
 		Mode.KUDOS_ATTACK:
-			return "kudos_attack"
+			key = "kudos_attack"
 		Mode.SPRINT:
-			return "sprint_" + course
-	return "free_drive"
+			key = "sprint_" + course
+	return key if _is_sample_map(location) else "%s@%s" % [key, location]
+
+
+## Is `key` a sprint record of `location`, whichever course it was set on?
+static func is_sprint_key(key: String, location: String = SAMPLE_MAP) -> bool:
+	if not key.begins_with("sprint_"):
+		return false
+	# A course id never contains an "@"; a map's name might, so split at the first.
+	var at := key.find("@")
+	if _is_sample_map(location):
+		return at == -1
+	return at != -1 and key.substr(at + 1) == location
+
+
+static func _is_sample_map(location: String) -> bool:
+	return location.is_empty() or location == SAMPLE_MAP
 
 
 static func mode_name(mode: Mode) -> String:

@@ -19,6 +19,7 @@ var map_button: Button
 var map_panel: PanelContainer
 var map_list: ItemList
 var best_label: Label
+var sprint_best_label: Label
 
 ## Where records are read from. Tests point this at a scratch file before _ready.
 var profile_path: String = ProfileStoreScript.DEFAULT_PATH
@@ -54,6 +55,7 @@ func _on_map_selected(index: int) -> void:
 	LocationStoreScript.select(LocationStoreScript.available()[index])
 	map_panel.visible = false
 	_show_map()
+	_show_records()
 
 
 func _show_map() -> void:
@@ -64,15 +66,30 @@ static func _map_name(location: String) -> String:
 	return "Sample map" if location == LocationStoreScript.DEFAULT else location
 
 
+## The records of the chosen map: they are kept per map and per mode.
 func _show_records() -> void:
 	var profile := ProfileStoreScript.new(profile_path)
-	var best := profile.best_score(RunSessionScript.record_key(RunSessionScript.Mode.KUDOS_ATTACK))
-	var runs := profile.runs(RunSessionScript.record_key(RunSessionScript.Mode.KUDOS_ATTACK))
+	var location := LocationStoreScript.selected()
+	var attack_key := RunSessionScript.record_key(RunSessionScript.Mode.KUDOS_ATTACK, "", location)
+	var runs := profile.runs(attack_key)
 	if runs == 0:
 		best_label.text = "THREE MINUTES. SCORE AS MUCH STYLE AS YOU CAN."
 	else:
 		best_label.text = "PERSONAL BEST  %s     ·     %d %s" % [
-			RunSessionScript.format_score(best), runs, "RUN" if runs == 1 else "RUNS"]
+			RunSessionScript.format_score(profile.best_score(attack_key)), runs, _runs_text(runs)]
+
+	var is_sprint_here := func(key: String) -> bool: return RunSessionScript.is_sprint_key(key, location)
+	var sprint_runs := profile.runs_where(is_sprint_here)
+	if sprint_runs == 0:
+		sprint_best_label.text = "A COURSE ACROSS TOWN. BEAT THE CLOCK."
+	else:
+		sprint_best_label.text = "BEST TIME  %s     ·     %d %s" % [
+			RunSessionScript.format_race_time(profile.best_time_where(is_sprint_here)),
+			sprint_runs, _runs_text(sprint_runs)]
+
+
+static func _runs_text(count: int) -> String:
+	return "RUN" if count == 1 else "RUNS"
 
 
 func _build_ui() -> void:
@@ -143,6 +160,10 @@ func _build_ui() -> void:
 	sprint_button = _mode_button("CHECKPOINT SPRINT")
 	sprint_button.name = "SprintButton"
 	menu.add_child(sprint_button)
+
+	sprint_best_label = InterfaceTheme.label("", 12, InterfaceTheme.MUTED)
+	sprint_best_label.name = "SprintBestLabel"
+	menu.add_child(sprint_best_label)
 
 	free_drive_button = _mode_button("FREE DRIVE")
 	free_drive_button.name = "FreeDriveButton"
