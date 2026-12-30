@@ -74,8 +74,12 @@ static var _concrete: StandardMaterial3D = null
 ## how far each station is above the ground. `ground_fn` is `func(x, z) -> float`
 ## (invalid: flat ground at 0). Returns null when nothing is raised enough to
 ## need a structure.
+## `pier_allowed` is `func(xz: Vector2, radius: float) -> bool` (see
+## RoadElevation.allows_pier); a pier it rejects moves on along the deck. Invalid:
+## piers stand wherever the deck is high enough.
 static func build(
-		decks: Array, kind: int, ground_fn: Callable, style: int = STYLE_ROAD) -> Node3D:
+		decks: Array, kind: int, ground_fn: Callable, style: int = STYLE_ROAD,
+		pier_allowed: Callable = Callable()) -> Node3D:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	st.set_material(_material())
@@ -115,7 +119,7 @@ static func build(
 				_shape_slab(shapes, l0, l1, r0, r1,
 					l0.y - under, l1.y - under, r0.y - under, r1.y - under)
 				if style != STYLE_WATER and since_pier >= PIER_SPACING \
-						and _pier(st, shapes, lt0, lt1, rt0, rt1, thick, ground_fn):
+						and _pier(st, shapes, lt0, lt1, rt0, rt1, thick, ground_fn, pier_allowed):
 					since_pier = 0.0
 			else:
 				_skirts(st, lt0, lt1, rt0, rt1, ground_fn)
@@ -211,7 +215,7 @@ static func _parapet(
 static func _pier(
 		st: SurfaceTool, shapes: Array[PackedVector3Array],
 		lt0: Vector3, lt1: Vector3, rt0: Vector3, rt1: Vector3,
-		thick: float, ground_fn: Callable) -> bool:
+		thick: float, ground_fn: Callable, pier_allowed: Callable = Callable()) -> bool:
 	var centre := (lt0 + lt1 + rt0 + rt1) * 0.25
 	var ground := _ground(centre, ground_fn)
 	var underside := centre.y - thick
@@ -225,6 +229,11 @@ static func _pier(
 	var along := _flat((lt1 + rt1) * 0.5, (lt0 + rt0) * 0.5).normalized()
 	var half_across := across * clampf(width * 0.22, 0.4, 1.75)
 	var half_along := along * (PIER_ALONG * 0.5)
+	# A pier never stands in a street or on a railway below; the next segment
+	# along the deck tries again.
+	if pier_allowed.is_valid() and not pier_allowed.call(
+			Vector2(centre.x, centre.z), (half_across + half_along).length()):
+		return false
 	var middle := Vector3(centre.x, 0.0, centre.z)
 	var bottom := ground - FOOTING
 	var top := underside + 0.05

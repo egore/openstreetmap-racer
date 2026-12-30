@@ -225,3 +225,54 @@ func test_a_skyway_is_laid_overhead_without_a_collider() -> void:
 	assert_float(span.x).override_failure_message("the whole skyway is a storey up") \
 		.is_greater_equal(5.9)
 	assert_int(bodies).override_failure_message("cars drive underneath").is_equal(0)
+
+
+# ─── Piers keep out of the roads below ───────────────────────────────────────
+
+## Centres (XZ) of the pier colliders under a built bridge: the tall, narrow
+## shapes, as opposed to the thin deck slabs and the parapets along the edges.
+func _pier_centres(mi: MeshInstance3D) -> Array[Vector2]:
+	var out: Array[Vector2] = []
+	for body: Node in mi.find_children("*", "StaticBody3D", true, false):
+		for col: Node in body.get_children():
+			var shape := (col as CollisionShape3D).shape as ConvexPolygonShape3D
+			if shape == null:
+				continue
+			var box := AABB(shape.points[0], Vector3.ZERO)
+			for p: Vector3 in shape.points:
+				box = box.expand(p)
+			if box.size.y > 2.0 and box.size.x < 4.0 and box.size.z < 4.0:
+				out.append(Vector2(box.get_center().x, box.get_center().z))
+	return out
+
+
+func test_no_pier_stands_in_a_road_below() -> void:
+	# A long viaduct over three parallel streets: the deck is high enough for
+	# piers along its whole length, but none may stand in a carriageway.
+	var data := OSMParser.OSMData.new()
+	data.nodes = {1: _node(1, -150, 0), 2: _node(2, 150, 0)}
+	var ways := {1: _way(1, [1, 2], {"highway": "primary", "bridge": "yes", "layer": "1"})}
+	var street_x := [-90.0, -42.0, 6.0, 54.0, 102.0]
+	for i: int in street_x.size():
+		var a := 10 + i * 2
+		data.nodes[a] = _node(a, street_x[i], -60)
+		data.nodes[a + 1] = _node(a + 1, street_x[i], 60)
+		ways[a] = _way(a, [a, a + 1], {"highway": "primary"})
+	data.ways = ways
+	var all: Array = data.ways.values()
+	var builder := OSMWayBuilder.new()
+	builder.network = RoadNetworkContext.build(all, all, data.nodes, [])
+	var mi := builder.build_road(data.ways[1], data)
+	assert_object(mi).is_not_null()
+	if mi == null:
+		return
+	var piers := _pier_centres(mi)
+	mi.free()
+	assert_int(piers.size()).override_failure_message("the viaduct stands on piers") \
+		.is_greater(3)
+	var half_street := RoadProfile.width_for(data.ways[10]) * 0.5
+	for pier: Vector2 in piers:
+		for x: float in street_x:
+			assert_float(absf(pier.x - x)) \
+				.override_failure_message("pier at x=%.1f stands in the street at x=%.0f" % [pier.x, x]) \
+				.is_greater(half_street)

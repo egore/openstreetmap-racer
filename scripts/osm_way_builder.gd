@@ -268,7 +268,10 @@ func _add_structure(
 		kind = BridgeStructureScript.KIND_SKYWAY
 	elif plan.is_bridge():
 		kind = BridgeStructureScript.KIND_BRIDGE
-	var structure := BridgeStructureScript.build(decks, kind, ground_fn, style)
+	var pier_allowed := Callable()
+	if network != null:
+		pier_allowed = Callable(network.elevations, "allows_pier")
+	var structure := BridgeStructureScript.build(decks, kind, ground_fn, style, pier_allowed)
 	if structure != null:
 		parent.add_child(structure)
 

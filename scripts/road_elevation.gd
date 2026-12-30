@@ -36,6 +36,10 @@ const RoadJunctionSolverScript := preload("res://scripts/road_junction_solver.gd
 ## built to. Its deck may climb at WALK_MAX_GRADE, so a short footbridge over a
 ## street reaches the clearance instead of staying a metre above the road.
 ##
+## ── Piers ────────────────────────────────────────────────────────────────────
+## allows_pier() tells BridgeStructure where a pier may stand: not in a street or
+## on a railway below the deck.
+##
 ## ── Side paths ───────────────────────────────────────────────────────────────
 ## A bridge's sidewalks and cycle tracks are often mapped as footways of their
 ## own beside the carriageway, split wherever a stair or crossing path joins
@@ -113,6 +117,9 @@ const SIDE_PATH_SHARE := 0.5
 
 ## Steepest a footbridge's deck climbs (rise / run): a flight of steps, ~35 deg.
 const WALK_MAX_GRADE := 0.7
+
+## Room (m) a pier keeps from the edge of a street or railway below.
+const PIER_KERB_GAP := 1.0
 
 ## Ways a ramp may be walked across; a safety stop for degenerate data.
 const _MAX_HOPS := 64
@@ -192,6 +199,9 @@ var plans: Dictionary = {}
 ## { "pts": centreline, "along": its cumulative length, "half_width": float,
 ##   "profile": BridgeProfile }.
 var _decks: Array = []
+## Where no pier may stand: the streets and railways on the ground, as Array of
+## { "pts": PackedVector2Array, "half_width": float, "min", "max" (Vector2) }.
+var _keep_clear: Array = []
 ## Nodes where streets meet in a junction cap; only those pin a deck down.
 var _cap_nodes: Dictionary = {}
 ## node id -> absolute surface height, for the nodes of elevated ways (so things
@@ -226,6 +236,7 @@ static func plan(
 	var crossers := _collect_crossers(ways, nodes)
 	out._cap_nodes = RoadJunctionSolverScript.find_junction_nodes(
 		ways, nodes, func(w: OSMParser.OSMWay) -> bool: return RoadProfileScript.is_drivable(w))
+	out._keep_clear = _keep_clear_zones(crossers)
 	var visited := {}
 	var runs: Array = []
 	var walk_runs: Array = []
@@ -426,6 +437,40 @@ static func _collect_crossers(ways: Array, nodes: Dictionary) -> Array:
 			"water": cls == _CLASS_WATER, "bridge": RoadProfileScript.is_bridge(way),
 		})
 	return out
+
+
+## The crossers a pier must keep out of: streets and railways on the ground.
+static func _keep_clear_zones(crossers: Array) -> Array:
+	var out: Array = []
+	for c: Dictionary in crossers:
+		var way: OSMParser.OSMWay = c["way"]
+		if c["water"] or c["bridge"]:
+			continue
+		if _class_of(way) == _CLASS_ROAD and not RoadProfileScript.is_drivable(way):
+			continue
+		var half := float(c["width"]) * 0.5 + PIER_KERB_GAP
+		out.append({
+			"pts": c["pts"], "half_width": half,
+			"min": (c["min"] as Vector2) - Vector2(half, half),
+			"max": (c["max"] as Vector2) + Vector2(half, half)})
+	return out
+
+
+## True when a pier of footprint radius `radius` (m) may stand at `xz`: clear of
+## every street and railway on the ground.
+func allows_pier(xz: Vector2, radius: float) -> bool:
+	for zone: Dictionary in _keep_clear:
+		var lo: Vector2 = zone["min"]
+		var hi: Vector2 = zone["max"]
+		if xz.x < lo.x - radius or xz.y < lo.y - radius or xz.x > hi.x + radius or xz.y > hi.y + radius:
+			continue
+		var pts: PackedVector2Array = zone["pts"]
+		var reach := float(zone["half_width"]) + radius
+		for i: int in range(pts.size() - 1):
+			var nearest := Geometry2D.get_closest_point_to_segment(xz, pts[i], pts[i + 1])
+			if nearest.distance_to(xz) < reach:
+				return false
+	return true
 
 
 ## Fold every crossing of the run's centreline into `clearance` (per station).
