@@ -16,7 +16,7 @@ To retake it, run `godot --path . --resolution 1280x720 -s tools/readme_screensh
 
 1. **OSM Parser** (`scripts/osm_parser.gd`) — Parses `.osm` XML files into structured data (nodes, ways, relations). Converts lat/lon to local meter-based coordinates using equirectangular projection.
 
-2. **Tile Manager** (`scripts/osm_tile_manager.gd`) — Divides the world into a grid of tiles (default 200m × 200m). As the camera moves, nearby tiles are loaded and distant ones are unloaded. The OSM file is parsed once at startup into an in-memory spatial index.
+2. **Tile Manager** (`scripts/osm_tile_manager.gd`) — Divides the world into a grid of tiles (default 200m × 200m). As the camera moves, nearby tiles are loaded and distant ones are unloaded. The OSM file is parsed once at startup into an in-memory spatial index. Tiles are requested nearest first, with the ones the camera looks towards pulled forward (`tiles_by_heading`), so streaming catches up where the car is going rather than where it has been. In the game's main scene the tile manager loads the map chosen on the title screen (`use_selected_location`, see *Map Chooser & Locations*).
 
 3. **Way Builder** (`scripts/osm_way_builder.gd`) — Generates terrain-draped ribbon meshes for linear ways: roads (`highway=*`, width/color by type — motorway, primary, residential, footway, etc.), waterways (`waterway=*`) as blue ribbons, and railways (`railway=rail|tram|light_rail|…`) as a ballast bed with two steel rail strips.
 
@@ -28,9 +28,9 @@ To retake it, run `godot --path . --resolution 1280x720 -s tools/readme_screensh
 
 7. **Relation Builder** (`scripts/osm_relation_builder.gd`) — Handles OSM relations, primarily `type=multipolygon` for complex buildings and land areas.
 
-8. **Car Controller** (`scripts/car_controller.gd`) — Simple WASD driving controller.
+8. **Car Controller** (`scripts/car_controller.gd`) — WASD driving on a `VehicleBody3D`, with a steering rack, driving assists (traction control, ABS, stability control) and a gearbox (`scripts/transmission.gd`) whose gear bands are six geometric steps up to the top speed, or come from a real gearbox's ratios. A vehicle spec file can override the arcade tune, and the main scene's car becomes the one chosen in the car selector (see *Car Selector & Vehicle Specs*).
 
-9. **Height Provider** (`scripts/height_provider.gd`) — Samples terrain elevation from a pre-baked DEM heightmap (Copernicus GLO-30 or NASA SRTM). When present, OSM nodes are lifted onto the terrain and the ground becomes a displaced mesh. Degrades to a flat world when no DEM is baked.
+9. **Height Provider** (`scripts/height_provider.gd`) — Samples terrain elevation from a pre-baked DEM heightmap (Copernicus GLO-30 or NASA SRTM). When present, OSM nodes are lifted onto the terrain and the ground becomes a displaced mesh. Degrades to a flat world when no DEM is baked. An `.osm` file brings its own heightmap when a `<name>.dem.png` / `<name>.dem.json` pair sits next to it (`OSMParser.dem_paths_for`), which is how an imported location carries its terrain; any other file uses `data/map.dem.*`.
 
 10. **Sky Controller** (`scripts/sky_controller.gd`) — Owns the sky and key lighting, and blends between a **day** and a **night** preset on demand. A procedural sky shader (`scripts/shaders/sky.gdshader`) renders a gradient dome, a sun disk with atmospheric glow, and drifting fractal-noise clouds. The controller keeps the sky shader, the `DirectionalLight3D` (sun/moon), and the environment's fog and ambient light in agreement, and animates a smooth crossfade when toggled. Edit the `DAY` and `NIGHT` dictionaries to retune either palette.
 
@@ -55,34 +55,47 @@ To retake it, run `godot --path . --resolution 1280x720 -s tools/readme_screensh
 
 17. **Street Lamp Lights** (`scripts/street_lamp_lights.gd`) — The street-lamp counterpart to the headlights. Each `highway=street_lamp` node is built by the Asset Placer as a dark pole with a glowing emissive bulb head and an `OmniLight3D` that pools warm light on the road below. A lamp's body can be refined by the OSM `support=*` subtag: `support=bent_mast` swaps the placeholder pole for the `street_lamp-bent_mast.blend` model, whose built-in mesh named `light` becomes the glowing head (its material is driven for the glow and the cast light is placed at that mesh's centre, so the bent arm is correctly lit out over the road). Unknown or absent `support` values fall back to the placeholder pole. Because lamps are placed per tile and stream in and out as the car drives, they can't be collected once like the car's headlights: each tile registers its lamp lights with this controller as it loads (and unregisters on unload). The controller drives every registered lamp from a single shared brightness, so a tile streaming in at night — or mid-fade — spawns already lit at exactly the right level. Like the headlights it exposes a single `set_on(bool)` intent and is wired to the sky controller's `day_night_changed` signal in `main.gd`, so the lamps **switch on automatically after dark and off by day**.
 
+18. **Bridges & Elevated Roads** (`scripts/road_elevation.gd`, `bridge_profile.gd`, `bridge_structure.gd`) — Every `bridge=*` way gets a vertical plan instead of a flat lift. `RoadElevation` plans the elevated roads of a tile's road halo: which ways are bridges (ways joined end to end are planned as one run, so a viaduct split into several ways has one deck), how much clearance each needs by what it crosses (a road 5 m, a railway 5.5 m, a navigable waterway 3 m, otherwise ~1 m), and which ground-level roads ramp up to meet a raised bridge end as embankments. `BridgeProfile` solves the deck line: the lowest line anchored at both ends that never climbs steeper than 6 % and clears what it crosses, but never sags below the straight line between its ends, so a bridge between two high banks runs straight across instead of dipping to the river. Sidewalks and cycle tracks mapped as separate footways beside a raised road deck take the deck's height, even where they are split at stairs or crossings. Covered footbridges across a street (`bridge=covered` or `covered=yes`, like the Minneapolis skyways) hang one storey up with nothing to hit, so cars drive underneath. `BridgeStructure` builds the soffit, fascia, parapets, piers and convex colliders under a deck, and traffic drives on the same planned decks. Tunnels are not drawn and not driven. The design and its trade-offs are recorded in `docs/STREETS_ROADMAP.md`.
+
+19. **Car Parks** (`scripts/handlers/parking_handler.gd`, `scripts/shaders/parking_lot.gdshader`) — A paved surface lot (`amenity=parking`, untagged or `surface=asphalt|paved|concrete|…`) is painted with parking stalls: worn asphalt with stall separators in pairs of rows and an aisle between pairs, laid out along the lot's longest edge so the rows line up with the lot. It keeps the ground layering of the other area fills (no depth writes, its own render priority) and turns dark and glossy in the rain. A `parking=multi-storey` car park mapped without a building of its own stands as a `building=parking` of its `building:levels` (4 when untagged), with walls, roof and collider; `parking=underground` is not drawn. Gravel and grass lots keep a plain fill.
+
 ### The Game Layer
 
 On top of the world renderer sits a thin, testable "make it a game" layer:
 
-18. **Kudos Scoring** (`scripts/kudos_tracker.gd`) — A running *style* score. It watches a per-frame telemetry snapshot (speed, slip angle, wheels-on-ground, uprightness, nearest obstacle) and rewards **drifts**, **airtime**, **near misses** (close passes to traffic or buildings) and clean high-speed cruising, while penalising **crashes**, **flips** and **spin-outs**. Cool moves build a **combo multiplier** (up to 5×) that decays if you stop; a mistake resets it. It is a pure `RefCounted` with no physics dependency, so the whole curve is unit-tested (`tests/test_kudos_tracker.gd`).
+20. **Kudos Scoring** (`scripts/kudos_tracker.gd`) — A running *style* score. It watches a per-frame telemetry snapshot (speed, slip angle, wheels-on-ground, uprightness, nearest obstacle) and rewards **drifts**, **airtime**, **near misses** (close passes to traffic or buildings) and clean high-speed cruising, while penalising **crashes**, **flips** and **spin-outs**. Cool moves build a **combo multiplier** (up to 5×) that decays if you stop; a mistake resets it. It is a pure `RefCounted` with no physics dependency, so the whole curve is unit-tested (`tests/test_kudos_tracker.gd`).
 
-19. **Road Markings** (`scripts/road_material_factory.gd`, `road_lane_spec.gd`, `road_marking_spec.gd`) — Lane lines (centre / dashed dividers / edge) and transverse **crossings, stop and give-way bars** are **painted by the asphalt shader** from the ribbon UVs (so they stay glued to the road on curves), driven by `RoadLaneSpec` (from `lanes*` tags) and `RoadMarkingSpec` (from `highway=crossing|stop|give_way` nodes). Overlapping ribbons are layered by a Mapnik-style `render_priority` with depth-writes off, which is how the road z-fighting was finally fixed — a bigger road always paints over a smaller one at a junction.
+21. **Road Markings** (`scripts/road_material_factory.gd`, `road_lane_spec.gd`, `road_marking_spec.gd`) — Lane lines (centre / dashed dividers / edge) and transverse **crossings, stop and give-way bars** are **painted by the asphalt shader** from the ribbon UVs (so they stay glued to the road on curves), driven by `RoadLaneSpec` (from `lanes*` tags) and `RoadMarkingSpec` (from `highway=crossing|stop|give_way` nodes). Overlapping ribbons are layered by a Mapnik-style `render_priority` with depth-writes off, which is how the road z-fighting was finally fixed — a bigger road always paints over a smaller one at a junction.
 
-20. **Building Collision** (`scripts/osm_building_builder.gd`) — Every building ≥ 1m tall gets a sibling `StaticBody3D` whose collider is the footprint extruded into a **`ConvexPolygonShape3D`** — cheap, and (unlike a trimesh) with **no per-tile cook cost**, so hundreds of buildings per tile stream without a hitch. So you crash into walls, and close passes count as near misses. Open `building=roof` canopies get a small box collider on each support post. Toggle with `enable_collision`.
+22. **Building Collision** (`scripts/osm_building_builder.gd`) — Every building ≥ 1m tall gets a sibling `StaticBody3D` whose collider is the footprint extruded into a **`ConvexPolygonShape3D`** — cheap, and (unlike a trimesh) with **no per-tile cook cost**, so hundreds of buildings per tile stream without a hitch. So you crash into walls, and close passes count as near misses. Open `building=roof` canopies get a small box collider on each support post. Toggle with `enable_collision`.
 
-21. **Camera Feel & Impact FX** (`scripts/camera_shake.gd`, `impact_particles.gd`) — The follow camera **widens its FOV with speed** and gets a **trauma-based shake** on crashes and hard landings (trauma², coherent noise, linear decay — the classic GDC recipe, kept as a pure unit-tested helper). A crash also throws a one-shot **spark/debris burst** (`ImpactParticles`, sized by severity), and the tyres **screech** and impacts **thump** via `CarAudioTriggers` (a pure logic helper that decides *when* to squeal and *how loud* to hit, with a cooldown so a multi-frame crash thumps once).
+23. **Camera Feel & Impact FX** (`scripts/camera_shake.gd`, `impact_particles.gd`) — The follow camera **widens its FOV with speed** and gets a **trauma-based shake** on crashes and hard landings (trauma², coherent noise, linear decay — the classic GDC recipe, kept as a pure unit-tested helper). A crash also throws a one-shot **spark/debris burst** (`ImpactParticles`, sized by severity), and the tyres **screech** and impacts **thump** via `CarAudioTriggers` (a pure logic helper that decides *when* to squeal and *how loud* to hit, with a cooldown so a multi-frame crash thumps once).
 
-22. **Front End & Loading Screen** (`scripts/title_screen.gd`, `loading_screen.gd`, `scene_flow.gd`) — The game boots into a title screen (`scenes/title_screen.tscn`). Starting a drive hands over to a loading screen that shows **real progress**: it loads `main.tscn` on a background thread, then the world builds the tiles around the spawn **a frame budget at a time** (`OSMTileManager.spawn_tiles_around` + `load_tile_now`) and reports each step through `main.gd`'s `loading_progress` signal, then renders some warm-up frames behind the overlay so first-frame shader compilation hitches happen there rather than in the first seconds of driving. On `world_ready` the overlay fades and the world becomes the current scene. The car starts **in the right-hand lane of the nearest proper street** (`TrafficManager.spawn_pose_near`) rather than wherever the map's centre falls, which used to be a rooftop. `main.tscn` still runs on its own (F6), just without the overlay. The pause menu's **Main menu** button returns to the title.
+24. **Front End & Loading Screen** (`scripts/title_screen.gd`, `loading_screen.gd`, `scene_flow.gd`) — The game boots into a title screen (`scenes/title_screen.tscn`). Starting a drive hands over to a loading screen that shows **real progress**: it loads `main.tscn` on a background thread, then the world builds the tiles around the spawn **a frame budget at a time** (`OSMTileManager.spawn_tiles_around` + `load_tile_now`) and reports each step through `main.gd`'s `loading_progress` signal, then renders some warm-up frames behind the overlay so first-frame shader compilation hitches happen there rather than in the first seconds of driving. On `world_ready` the overlay fades and the world becomes the current scene. The car starts **in the right-hand lane of the nearest proper street** (`TrafficManager.spawn_pose_near`) rather than wherever the map's centre falls, which used to be a rooftop. `main.tscn` still runs on its own (F6), just without the overlay. The pause menu's **Main menu** button returns to the title. Besides the three modes the title menu offers **CHOOSE CAR**, **MAP** and **OPTIONS** (see below).
 
-23. **Recovery** (`scripts/recovery_tracker.gd`) — While the car drives cleanly it drops breadcrumbs; **R** puts it back, upright and stopped, on the newest one at least two seconds old, so it lands before the line that led into the crash.
+25. **Recovery** (`scripts/recovery_tracker.gd`) — While the car drives cleanly it drops breadcrumbs; **R** puts it back, upright and stopped, on the newest one at least two seconds old, so it lands before the line that led into the crash.
 
-24. **Kudos Attack** (`scripts/run_session.gd`, `run_controller.gd`, `run_hud.gd`, `results_screen.gd`, `profile_store.gd`) — A three-minute score run picked from the title screen. The car is held at the line through a "3, 2, 1, GO!" countdown, the clock runs at the top of the screen (red for the last ten seconds), and when it runs out the world pauses behind a results card: score, personal best, distance, top speed, drifts, near misses, mistakes and the best single move. **Run it back** restarts from the same line without reloading; **Keep driving** drops the clock and carries on in free drive. Bests, run counts and lifetime distance are saved to `user://profile.cfg`. The run logic (`RunSession`) and the save file (`ProfileStore`) are pure and unit-tested; `RunController` is the glue that `main.gd` adds for timed modes. The car is held at the line with `CarController.input_locked` (controls ignored, brakes on) and **not** with `freeze`: a `VehicleBody3D` frozen while its wheels touch the ground reports NaN wheel rpm, which on release turns the whole body NaN.
+26. **Kudos Attack** (`scripts/run_session.gd`, `run_controller.gd`, `run_hud.gd`, `results_screen.gd`, `profile_store.gd`) — A three-minute score run picked from the title screen. The car is held at the line through a "3, 2, 1, GO!" countdown, the clock runs at the top of the screen (red for the last ten seconds), and when it runs out the world pauses behind a results card: score, personal best, distance, top speed, drifts, near misses, mistakes and the best single move. **Run it back** restarts from the same line without reloading; **Keep driving** drops the clock and carries on in free drive. Bests, run counts and lifetime distance are saved to `user://profile.cfg`. The run logic (`RunSession`) and the save file (`ProfileStore`) are pure and unit-tested; `RunController` is the glue that `main.gd` adds for timed modes. The car is held at the line with `CarController.input_locked` (controls ignored, brakes on) and **not** with `freeze`: a `VehicleBody3D` frozen while its wheels touch the ground reports NaN wheel rpm, which on release turns the whole body NaN.
 
-25. **Street Names** (`scripts/street_banner.gd`, `street_name_tracker.gd`) — Turning onto a street slides its OSM `name` (or `ref` route number) in under the HUD title, with the road class above it ("SECONDARY ROAD / N57"). The road under the car comes from the traffic road graph (`TrafficRoadNetwork.road_under`), which picks the road **aligned with the car's heading**, so waiting at a junction doesn't announce the cross street. `StreetNameTracker` only announces a street after the car has stayed on it briefly and ignores unnamed links, so clipping a corner or crossing a slip road doesn't flash names.
+27. **Street Names** (`scripts/street_banner.gd`, `street_name_tracker.gd`) — Turning onto a street slides its OSM `name` (or `ref` route number) in under the HUD title, with the road class above it ("SECONDARY ROAD / N57"). The road under the car comes from the traffic road graph (`TrafficRoadNetwork.road_under`), which picks the road **aligned with the car's heading**, so waiting at a junction doesn't announce the cross street. `StreetNameTracker` only announces a street after the car has stayed on it briefly and ignores unnamed links, so clipping a corner or crossing a slip road doesn't flash names.
 
-26. **Checkpoint Sprint** (`scripts/sprint_route.gd`, `checkpoint_tracker.gd`, `checkpoint_markers.gd`) — A point-to-point race through the real streets. `SprintRoute.plan` runs a Dijkstra search over the traffic road graph from the car's spawn lane (one-way streets only forwards, no U-turn down the starting road) and, of the junctions 700–1300 m away by road, picks the one farthest away **in a straight line**, so the course crosses town instead of circling the block. Gates are placed every 150 m with the finish last. Planning is deterministic, so a map always yields the same course and best times are saved **per course** (`ProfileStore.best_time`, keyed by `SprintRoute.id`). Gates must be taken in order (`CheckpointTracker` checks the car's path between samples, so a fast pass can't skip one, but a recovery teleport doesn't count). The next gate is a tall beam of light with a ring on the road (the one after it faint, the finish white), the minimap draws the course with a rim arrow when the next gate is off the map, and the clock shows split times.
+28. **Checkpoint Sprint** (`scripts/sprint_route.gd`, `checkpoint_tracker.gd`, `checkpoint_markers.gd`) — A point-to-point race through the real streets. `SprintRoute.plan` runs a Dijkstra search over the traffic road graph from the car's spawn lane (one-way streets only forwards, no U-turn down the starting road) and, of the junctions 700–1300 m away by road, picks the one farthest away **in a straight line**, so the course crosses town instead of circling the block. Gates are placed every 150 m with the finish last. Planning is deterministic, so a map always yields the same course and best times are saved **per course** (`ProfileStore.best_time`, keyed by `SprintRoute.id`). Gates must be taken in order (`CheckpointTracker` checks the car's path between samples, so a fast pass can't skip one, but a recovery teleport doesn't count). The next gate is a tall beam of light with a ring on the road (the one after it faint, the finish white), the minimap draws the course with a rim arrow when the next gate is off the map, the clock shows split times, and turn-by-turn directions name the streets to take (see *Navigation*).
 
-27. **Building Fader** (`scripts/building_fader.gd`, `scripts/shaders/building_cutaway.gdshader`) — A building that stands between the active camera and the car is swapped for a faint blue shell: its footprint is traced at street level so you can still see what you would hit, and a hole is cleared around the car. It covers all three cameras, including the orthogonal ones, which look along parallel rays through the car rather than from the camera's position. `OSMBuildingBuilder` puts every building in the `osm_buildings` group, so streamed tiles need no hook. A scan every 0.1 s tests the cached bounds first and the mesh triangles only for the few that pass; 3000 loaded buildings cost about 2 ms per scan.
+29. **Building Fader** (`scripts/building_fader.gd`, `scripts/shaders/building_cutaway.gdshader`) — A building that stands between the active camera and the car is swapped for a faint blue shell: its footprint is traced at street level so you can still see what you would hit, and a hole is cleared around the car. It covers all three cameras, including the orthogonal ones, which look along parallel rays through the car rather than from the camera's position. `OSMBuildingBuilder` puts every building in the `osm_buildings` group, so streamed tiles need no hook. A scan every 0.1 s tests the cached bounds first and the mesh triangles only for the few that pass; 3000 loaded buildings cost about 2 ms per scan.
+
+30. **Navigation** (`scripts/navigation.gd`) — Turn-by-turn directions along a planned route. In free drive, **N** plans a destination 0.9–2 km across town from where the car is heading (`main.plan_destination`, reusing `SprintRoute.plan`); the minimap draws the route with the destination marked, and a line at the top of the screen counts down to the next turn ("In 200 m, turn right onto Bahnhofstraße"), then "You have arrived". Pressing N again plans a new destination; ignoring it is fine. Checkpoint Sprint shows the same directions along its course. Turns are read from the route's geometry 20 m behind and ahead of each point and announced only at the sharpest point of a bend, so a curve made of many short segments is one turn and two corners a block apart stay two; `SprintRoute.road_names` carries the street of every route point so a turn can name the street it turns onto. Distances follow the player's units.
+
+31. **Units & Options** (`scripts/units.gd`, `scripts/title_screen.gd`) — The title screen's **OPTIONS** overlay switches the display units between metric (km/h, km, m — the default) and US (mph, mi, ft). Only what the player reads changes — the speedometer, the results cards, the directions and the minimap's scale bar (100 m or 500 ft); physics and every stored value stay metric. The choice is kept in `user://settings.json`.
+
+32. **Car Selector & Vehicle Specs** (`scripts/car_selector.gd`, `vehicle_catalog.gd`, `vehicle_spec.gd`, `data/vehicles/`) — **CHOOSE CAR** lists the cars of `data/vehicles/catalog.json` with a spec-sheet summary and a 3D preview that can be orbited (drag) and zoomed (wheel). A catalog entry names the car's model, how it is scaled and placed, where its wheels sit and an optional spec file; `VehicleSpec` maps a spec's real-world data (curb weight, power, top speed, gear ratios, brakes, steering, grip, driver aids, paint) onto the arcade tune, leaving everything it doesn't define at the stock value. The choice is kept in `user://vehicle_selection.json`; only the main scene's car follows it (`use_selected_vehicle`), so test rigs keep the car they build. The catalog ships with the stock car; see *Adding a Car*.
+
+33. **Map Chooser & Locations** (`scripts/location_store.gd`, `tools/import_location.py`, `locations/`) — **MAP** lists the sample map (`data/map.osm`) and every folder under `locations/` with a `map.osm`, as written by `tools/import_location.py` (see *Getting Map Data → C*). The choice is kept in `user://location_selection.json` and falls back to the sample map when the location is gone. An imported location replaces the sample map entirely, including its terrain, so the sample's baked tile cache is not used for it.
 
 ### Dynamic Loading
 
 The tile manager tracks which tile the camera is in. When the camera crosses into a new tile, it:
-- Loads all tiles within `load_radius` (default: 2 tiles in each direction)
+- Loads all tiles within `load_radius` (default: 2 tiles in each direction),
+  the ones ahead of the camera first
 - Unloads tiles beyond `unload_radius` (default: 3 tiles)
 - Each tile gets a ground plane, roads, buildings, assets, and relation geometry
 
@@ -156,6 +169,30 @@ the baker and the renderer can't disagree about where a feature lands.
 > Note: DEM terrain is still baked map-wide with `tools/bake_dem.py` (a single
 > heightmap over the whole cache). Per-tile DEM is a future enhancement.
 
+**C) Import a location with one command (map, terrain and checks)**
+
+`tools/import_location.py` does the whole job for a place you want to drive:
+it fetches the OSM extract from the Overpass API (trying a few public mirrors,
+as the main instance often rejects requests when busy), downloads the
+Copernicus GLO-30 tiles the area needs, bakes and median-smooths the DEM, and
+checks the result with `tools/validate_map.py`:
+
+```sh
+uv run tools/import_location.py koblenz --bbox 7.56 50.34 7.62 50.37
+uv run tools/import_location.py duluth --center 46.7867 -92.1005 --radius-km 2
+```
+
+It writes `locations/<name>/` with `map.osm`, `map.dem.png`, `map.dem.json` and
+a `location.json` summary (bounds, sources, smoothing, validation result). The
+title screen's **MAP** menu lists every such folder, so several places can be
+kept side by side; `--activate` additionally copies the files over `data/map.*`.
+`--smooth` / `--smooth-passes` tune the DEM smoothing (default 9 px × 2) and
+`--skip-validate` skips the checks. Downloads are cached in `locations/.cache/`
+(a Copernicus tile is ~40 MB), so re-runs are fast and work offline. Imported
+locations are not committed (`locations/` is gitignored apart from its README);
+their data stays under the ODbL ("© OpenStreetMap contributors") and the
+Copernicus DEM's attribution terms.
+
 ### Terrain Elevation (optional)
 
 By default the world is flat (Y = 0). To render real terrain, bake a Digital
@@ -199,16 +236,43 @@ relief). No DEM = flat world, so this step is entirely optional.
    `data/map.dem.png` (16-bit heightmap) and `data/map.dem.json` (geographic +
    elevation metadata the game uses to decode it).
 
+   Copernicus GLO-30 is a *surface* model: buildings, trees and bridge decks
+   show up as bumps in the terrain the roads are draped on. `--smooth PX` runs a
+   median filter of that window (in output pixels; 5 px is ~31 m at the default
+   width of 512) over the heightmap, which removes those spikes while keeping
+   real terrain edges such as river bluffs; `--smooth-passes N` repeats it.
+   Smoothing is off by default so re-baking a map keeps its terrain.
+
 4. Run the game — terrain appears automatically. Delete the two `data/map.dem.*`
    files to go back to flat.
 
-Tune `terrain_subdivisions` on the tile manager (default 16) to trade vertex
+Tune `terrain_subdivisions` on the tile manager (default 32) to trade vertex
 count for slope smoothness.
+
+### Validating a Map
+
+`tools/validate_map.py` checks every road of an `.osm` file against its baked
+heightmap, sampling it exactly as the game does, and lists what will look wrong
+in the game with links to the spots on openstreetmap.org:
+
+```sh
+uv run tools/validate_map.py                      # data/map.osm + data/map.dem.*
+uv run tools/validate_map.py --osm locations/koblenz/map.osm \
+    --dem locations/koblenz/map.dem.png --meta locations/koblenz/map.dem.json
+```
+
+It reports missing nodes, nodes outside the DEM, steep grades, terrain bulging
+above a road ("cut-through") or dropping below it ("floating"), cross-slope,
+duplicate nodes and long segments, and for the bridges: bridge ends that meet
+no road (`bridge-gap`), untagged roads between two bridge ends over low ground
+(`missing-bridge`) and `layer` ≥ 1 roads without `bridge=*` (`elevated-unbridged`).
+It exits non-zero when it finds an error-level issue.
 
 ### Running
 
-1. Open this project in Godot 4.7+
-2. Ensure `data/map.osm` exists with your desired map data
+1. Open this project in Godot 4.8
+2. Ensure `data/map.osm` exists with your desired map data, or import a
+   location and pick it from the title screen's **MAP** menu
 3. Press F5 in the editor to run (starts at the title screen; F6 on
    `scenes/main.tscn` drops straight into the world)
 
@@ -237,6 +301,7 @@ the download cache `locations/.cache/*`); add any new data folder there too.
 - **R** — Recover: put the car back on the road, upright, where it was last
   driving cleanly (about two seconds before things went wrong)
 - **T** — Cycle the camera: chase → isometric → top-down → chase
+- **N** — Free drive: plan a new destination with turn-by-turn directions
 - **P** — Save a screenshot
 - **Escape** — Pause / resume (frees the mouse for the menu)
 - **F3** — Toggle the frame tracer (prints slow main-thread spans)
@@ -258,6 +323,25 @@ OSMRACER_TRACE=1 OSMRACER_TRACE_MS=10 godot --path . -s tools/perf_bench.gd    #
 `BENCH_OFF` takes `ssr,ssao,ssil,glow,dof,msaa,shadows,fog,minimap,traffic,world,all_pp`;
 `BENCH_SPEED` is the car's speed in m/s, `BENCH_SECONDS` the length of the run,
 `BENCH_CENSUS=1` lists triangles per mesh kind.
+
+### Scripted test drives
+
+`tools/autopilot.gd` drives the car along a route through the player's own input
+actions, so a scripted drive gets exactly the physics, assists and steering a
+human gets. It steers by pure pursuit at the route point 12 m ahead, holds
+`cruise_speed` on straights and slows to `bend_speed` for bends, and hands the car
+back as soon as a human presses a key or button. From a tool script that has
+the main scene running, e.g. to drive a planned course:
+
+```gdscript
+var route := SprintRoute.plan(main.traffic_manager.road_network(),
+		main.car.global_position, main.car.global_transform.basis.z)
+var pilot := preload("res://tools/autopilot.gd").new()
+pilot.car = main.car
+pilot.points = route.points
+main.add_child(pilot)
+var reached_end: bool = await pilot.finished
+```
 
 **T** cycles three camera modes, which differ in more than framing:
 
@@ -308,6 +392,13 @@ godot --headless --path . \
 Pass a single file to `-a` (e.g. `-a tests/test_polygon_utils.gd`) to run one
 suite. gdUnit4 writes XML/HTML results under `reports/` (gitignored).
 
+The Python tools have pytest suites next to them, run with uv like the tools:
+
+```sh
+uv run tools/test_bake_osm_tiles.py
+uv run tools/test_validate_map.py
+```
+
 `test_polygon_utils.gd` pins the winding-order logic in `PolygonUtils` — the
 CW/CCW normalization OSM data depends on — so refactors can't silently invert
 faces or break orientation handling.
@@ -344,12 +435,54 @@ Edit `ASSET_DEFS` in `scripts/osm_asset_placer.gd`. Each entry maps an OSM tag k
 
 Use `"*"` as the value to match any value for a given tag key.
 
+### Adding a Car
+
+A car is a model, an optional spec file and an entry in
+`data/vehicles/catalog.json`; no code:
+
+```json
+{
+  "id": "my_coupe",
+  "display_name": "My Coupe",
+  "model": "res://scenes/models/my_coupe.glb",
+  "model_scale": 1.0,
+  "model_offset": [0.0, 0.0, 0.0],
+  "wheel_positions": { "front": [0.8, 0.34, 1.25], "rear": [0.8, 0.34, -1.2] },
+  "spec": "res://data/vehicles/my_coupe.json",
+  "paint": false
+}
+```
+
+- **Model.** Nose towards +Z, ground at y = 0 after `model_scale` /
+  `model_offset`, and four wheel nodes with their origins at the hub:
+  `Wheel_Front_Left`, `Wheel_Front_Right`, `Wheel_Rear_Left`, `Wheel_Rear_Right`.
+  Mind the naming: as in the stock `car.blend`, `Wheel_*_Right` is the wheel on
+  the **+X** side, which is the car's left (the physics `FrontLeftWheel`). A
+  model without all four wheel nodes is not swapped in.
+- **`wheel_positions`** are the physics wheels on the +X side; the other side is
+  mirrored.
+- **`paint`** repaints the model with `CarPaint` (it needs the stock surface
+  names); leave it off to keep the model's own materials.
+- **Spec file** (optional, every entry optional): `chassis.curb_weight_lb`,
+  `engine.power_hp`, `drivetrain.gear_ratios` (1st gear first),
+  `tuning.top_speed_mph`, `tuning.brake_force`, `tuning.max_steer_angle`,
+  `tuning.steering_rate`, `tuning.steering_return_rate`, `tuning.wheel_grip`,
+  `tuning.handbrake_rear_friction`, `tuning.driver_aids` (false switches TC, ABS
+  and stability control off) and `tuning.paint_color` (`"#rrggbb"`). Further
+  fields such as `engine.code`, `drivetrain.gearbox` or `chassis.tires_base`
+  only feed the selector's spec sheet.
+
+Only add models whose license allows redistributing them with this project (see
+*License*); CC0 or self-made models are the safe choice.
+
 ### Tile Settings
 
 In the scene inspector or in `osm_tile_manager.gd`:
 - `tile_size` — Size of each tile in meters (default: 200)
 - `load_radius` — How many tiles to keep loaded around camera (default: 2)
 - `unload_radius` — Distance at which tiles are freed (default: 3)
+- `HEADING_PRIORITY` (constant) — How strongly tiles ahead of the camera are
+  requested first (default 0.5; 0 = strictly nearest first)
 
 ### Sky & Day/Night
 
