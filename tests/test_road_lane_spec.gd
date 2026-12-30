@@ -102,3 +102,15 @@ func test_reversed_oneway_still_one_way() -> void:
 	var spec := RoadLaneSpec.from_tags("primary", {"lanes": "2", "oneway": "-1"})
 	assert_bool(spec.one_way).is_true()
 	assert_int(spec.forward_lanes).is_equal(2)
+
+
+func test_forward_lanes_sit_right_of_the_divider_in_right_hand_traffic() -> void:
+	var spec := RoadLaneSpec.from_tags(
+		"residential", {"lanes": "3", "lanes:forward": "2", "lanes:backward": "1"})
+	assert_int(spec.divider_from_left(false)).is_equal(1)
+	assert_int(spec.divider_from_left(true)).is_equal(2)
+
+
+func test_a_one_way_road_has_no_divider() -> void:
+	var spec := RoadLaneSpec.from_tags("residential", {"lanes": "2", "oneway": "yes"})
+	assert_int(spec.divider_from_left(false)).is_equal(-1)

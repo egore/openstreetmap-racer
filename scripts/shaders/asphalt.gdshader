@@ -64,6 +64,10 @@ uniform float lane_count : hint_range(1.0, 16.0) = 2.0;
 uniform float forward_lanes : hint_range(0.0, 16.0) = 1.0;
 // 1.0 when the road is one-way (no centre line), else 0.0.
 uniform float one_way : hint_range(0.0, 1.0) = 0.0;
+// Lane boundary, counted from the left edge (0), where the direction of travel
+// changes; -1 when there is none. Forward lanes sit on the right in right-hand
+// traffic, so this is not simply `forward_lanes`.
+uniform float divider_index : hint_range(-1.0, 16.0) = 1.0;
 // Paint colour and geometry (metres) of the markings.
 uniform vec3 marking_color : source_color = vec3(0.85, 0.82, 0.62);
 uniform float line_width : hint_range(0.02, 0.6) = 0.12;
@@ -342,8 +346,8 @@ void fragment() {
 		// (1..lane_count-1) sits at the border between lane i-1 and lane i.
 		float lane_w = road_width / max(lane_count, 1.0);
 		int lanes_i = int(lane_count + 0.5);
-		int fwd_i = int(forward_lanes + 0.5);
-		bool two_way = one_way < 0.5 && fwd_i > 0 && fwd_i < lanes_i;
+		int div_i = int(floor(divider_index + 0.5));
+		bool two_way = one_way < 0.5 && div_i > 0 && div_i < lanes_i;
 
 		for (int i = 1; i < lanes_i; i++) {
 			float center = -half_w + float(i) * lane_w;
@@ -351,7 +355,7 @@ void fragment() {
 			if (cov <= 0.0) {
 				continue;
 			}
-			if (two_way && i == fwd_i) {
+			if (two_way && i == div_i) {
 				// Direction divider: solid centre line (double look via a small
 				// twin stroke) — always painted, never dashed.
 				float dbl = max(

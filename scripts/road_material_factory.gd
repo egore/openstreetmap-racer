@@ -82,6 +82,7 @@ static func create_road_material(
 		road_width: float = 0.0,
 		road_length: float = 0.0,
 		marking_spec: RoadMarkingSpec = null,
+		left_hand: bool = false,
 ) -> Material:
 	var priority := render_priority_for(highway_type)
 
@@ -103,7 +104,7 @@ static func create_road_material(
 	# classes paint last/on-top at junctions — the 3D analogue of Mapnik's
 	# casing-then-fill layer order.
 	mat.render_priority = priority
-	_apply_lane_markings(mat, lane_spec, road_width, road_length)
+	_apply_lane_markings(mat, lane_spec, road_width, road_length, left_hand)
 	_apply_transverse_markings(mat, marking_spec, road_width)
 	return mat
 
@@ -196,6 +197,7 @@ static func _apply_lane_markings(
 		lane_spec: RoadLaneSpec,
 		road_width: float,
 		road_length: float,
+		left_hand: bool = false,
 ) -> void:
 	if lane_spec == null or not lane_spec.marked or road_width <= 0.0:
 		mat.set_shader_parameter("markings_enabled", 0.0)
@@ -206,6 +208,7 @@ static func _apply_lane_markings(
 	mat.set_shader_parameter("lane_count", float(lane_spec.lane_count))
 	mat.set_shader_parameter("forward_lanes", float(lane_spec.forward_lanes))
 	mat.set_shader_parameter("one_way", 1.0 if lane_spec.one_way else 0.0)
+	mat.set_shader_parameter("divider_index", float(lane_spec.divider_from_left(left_hand)))
 
 
 ## Push a RoadMarkingSpec's transverse markings (crossings, stop/give-way lines)

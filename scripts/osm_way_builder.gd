@@ -168,7 +168,8 @@ func build_road(way: OSMParser.OSMWay, osm_data: OSMParser.OSMData) -> MeshInsta
 	# world-space XZ; lane markings additionally use the ribbon UVs we emit
 	# below (UV.x = metres along the road, UV.y = fraction across it).
 	var mat := RoadMaterialFactory.create_road_material(
-		highway_type, color, lane_spec, width, road_length, marking_spec)
+		highway_type, color, lane_spec, width, road_length, marking_spec,
+		RoadRegion.for_osm_data(osm_data).drives_on_left())
 	st.set_material(mat)
 
 	var sidewalk_st := SurfaceTool.new()

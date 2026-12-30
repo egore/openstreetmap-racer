@@ -43,6 +43,17 @@ func test_material_factory_enables_markings_for_paved() -> void:
 	assert_float(sm.get_shader_parameter("one_way")).is_equal(0.0)
 
 
+func test_material_factory_places_the_divider_by_driving_side() -> void:
+	var spec := RoadLaneSpec.from_tags(
+		"primary", {"lanes": "3", "lanes:forward": "2", "lanes:backward": "1"})
+	var right := RoadMaterialFactory.create_road_material(
+		"primary", Color(0.17, 0.17, 0.18), spec, 10.5, 100.0) as ShaderMaterial
+	var left := RoadMaterialFactory.create_road_material(
+		"primary", Color(0.17, 0.17, 0.18), spec, 10.5, 100.0, null, true) as ShaderMaterial
+	assert_float(right.get_shader_parameter("divider_index")).is_equal(1.0)
+	assert_float(left.get_shader_parameter("divider_index")).is_equal(2.0)
+
+
 func test_material_factory_oneway_sets_flag() -> void:
 	var spec := RoadLaneSpec.from_tags("primary", {"lanes": "3", "oneway": "yes"})
 	var mat := RoadMaterialFactory.create_road_material(

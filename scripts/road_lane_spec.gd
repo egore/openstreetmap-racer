@@ -117,6 +117,17 @@ func has_center_line() -> bool:
 	return not one_way and forward_lanes > 0 and backward_lanes > 0
 
 
+## Which lane boundary, counted from the left edge of the carriageway (0 is the
+## left edge itself), separates the two directions of travel; -1 when the road
+## has no such boundary. Forward lanes keep to the right in right-hand traffic,
+## so the backward lanes come first from the left; the other way round in
+## left-hand traffic.
+func divider_from_left(left_hand: bool) -> int:
+	if not has_center_line():
+		return -1
+	return forward_lanes if left_hand else backward_lanes
+
+
 static func _parse_one_way(tags: Dictionary) -> bool:
 	var junction := String(tags.get("junction", ""))
 	if junction == "roundabout" or junction == "circular":
