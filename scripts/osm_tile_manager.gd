@@ -465,20 +465,19 @@ func _instance_tile(tkey: Vector2i, bucket: Dictionary, defer: bool = false) -> 
 
 	if bucket.is_empty():
 		# No features here: just ground (terrain or flat), then done.
-		_build_ground(tile_root, tkey, false)
+		_build_ground(tile_root, tkey)
 		_loaded_tiles[tkey] = tile_root
 		tile_loaded.emit(tkey)
 		return
 
 	var osm_data: OSMParser.OSMData = bucket["osm_data"]
 
-	# ── Prep (cheap, always immediate): coverage check, ground, suppression ──
-	var tile_covered := _tile_fully_covered(tkey, bucket, osm_data)
+	# ── Prep (cheap, always immediate): ground, suppression ──
 
-	# Build ground plane for the tile. When fully covered by an area polygon the
-	# visible mesh is redundant (the draped area sits on top), but the physics
-	# collider is still needed so the car doesn't fall through.
-	_build_ground(tile_root, tkey, tile_covered)
+	# Build ground plane for the tile. The visible mesh is always kept, even
+	# under a polygon that covers the whole tile: roads and area fills write no
+	# depth, so without it the depth-based effects (DOF, SSAO, SSR) read the sky.
+	_build_ground(tile_root, tkey)
 
 	# The tile is "loaded" (surface exists) even though its features may still be
 	# streaming in over the next frames. Record it now so streaming/unload logic
@@ -744,39 +743,6 @@ func _collect_arm_sidewalks(bucket: Dictionary) -> Dictionary:
 	return out
 
 
-## True when the tile is entirely under an area polygon (way or multipolygon
-## relation), so the visible terrain mesh can be skipped (collider still built).
-func _tile_fully_covered(
-		tkey: Vector2i, bucket: Dictionary, osm_data: OSMParser.OSMData) -> bool:
-	if not _has_terrain():
-		return false
-	var grid_step := tile_size / float(max(1, terrain_subdivisions))
-	var origin_x := float(tkey.x) * tile_size
-	var origin_z := float(tkey.y) * tile_size
-	for way: OSMParser.OSMWay in bucket["ways"]:
-		if AreaHandler.is_area(way) or ParkingHandler.is_parking(way):
-			var pts := PolygonUtils.way_to_points(way.node_ids, osm_data.nodes)
-			if pts.size() >= 3 and PolygonUtils.polygon_covers_tile(
-					pts, origin_x, origin_z, tile_size, grid_step):
-				return true
-	for rel: OSMParser.OSMRelation in bucket["relations"]:
-		if rel.tags.get("type", "") != "multipolygon":
-			continue
-		if not (rel.tags.has("landuse") or rel.tags.has("natural") or rel.tags.has("leisure")):
-			continue
-		for member: Dictionary in rel.members:
-			if member["type"] != "way" or member["role"] != "outer":
-				continue
-			var way_id: int = member["ref"]
-			if not osm_data.ways.has(way_id):
-				continue
-			var pts := PolygonUtils.way_to_points(
-				osm_data.ways[way_id].node_ids, osm_data.nodes)
-			if pts.size() >= 3 and PolygonUtils.polygon_covers_tile(
-					pts, origin_x, origin_z, tile_size, grid_step):
-				return true
-	return false
-
 ## Ways in this tile tagged building:part (rendered in their own pass).
 func _collect_building_part_ways(
 		bucket: Dictionary, _osm_data: OSMParser.OSMData) -> Array[OSMParser.OSMWay]:
@@ -972,9 +938,9 @@ func load_tile_now(tkey: Vector2i) -> void:
 func _has_terrain() -> bool:
 	return _height_provider != null and _height_provider.is_ready()
 
-func _build_ground(parent: Node3D, tkey: Vector2i, skip_visual: bool = false) -> void:
+func _build_ground(parent: Node3D, tkey: Vector2i) -> void:
 	if _has_terrain():
-		_build_terrain_ground(parent, tkey, skip_visual)
+		_build_terrain_ground(parent, tkey)
 	else:
 		_build_flat_ground(parent, tkey)
 	GrassFieldScript.mark_ground(parent.get_node("Ground"))
@@ -1022,7 +988,7 @@ func _get_terrain_material() -> ShaderMaterial:
 ## with a trimesh collider matching the visible surface so the car drives on
 ## the real terrain. Vertices are built in world space (mesh at origin) so the
 ## sampled heights and the OSM geometry share one coordinate frame.
-func _build_terrain_ground(parent: Node3D, tkey: Vector2i, skip_visual: bool = false) -> void:
+func _build_terrain_ground(parent: Node3D, tkey: Vector2i) -> void:
 	var _trace := FrameTracerScript.scope("build_terrain_ground")
 	var hp := _height_provider
 	var subs: int = max(1, terrain_subdivisions)
@@ -1071,14 +1037,14 @@ func _build_terrain_ground(parent: Node3D, tkey: Vector2i, skip_visual: bool = f
 	var ground_body := StaticBody3D.new()
 	ground_body.name = "Ground"
 
-	# When the tile is fully covered by an area polygon, the visible terrain is
-	# redundant (it sits underneath the opaque draped area mesh). Skip the visual
-	# mesh to save draw calls and avoid z-fighting, but keep the collider.
-	if not skip_visual:
-		var ground := MeshInstance3D.new()
-		ground.name = "GroundMesh"
-		ground.mesh = mesh
-		ground_body.add_child(ground)
+	# Always drawn, even under a polygon covering the whole tile. The draped
+	# roads and area fills write no depth, so this mesh is the only thing that
+	# puts the ground into the depth buffer; without it DOF, SSAO and SSR see
+	# the sky there and blur or darken nearby streets.
+	var ground := MeshInstance3D.new()
+	ground.name = "GroundMesh"
+	ground.mesh = mesh
+	ground_body.add_child(ground)
 
 	var col_shape := CollisionShape3D.new()
 	col_shape.name = "GroundCollision"
