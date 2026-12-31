@@ -408,7 +408,7 @@ func _refresh_population() -> void:
 				if _cars.size() >= max_cars:
 					return  # budget exhausted
 				car = _spawn_car()
-			_assign_to_road(car, plan.road, spot["distance"], spot["reversed"], false)
+			_assign_to_road(car, plan.road, spot["distance"], spot["reversed"], false, spot["lane"])
 			need -= 1
 
 
@@ -426,7 +426,7 @@ func _is_recyclable(c: TrafficCar, center: Vector3) -> bool:
 
 ## Pick where to put a new car on `road`: a random lane position that is within
 ## range, clear of other cars and the player, and out of the camera's sight.
-## Returns {distance, reversed}, or {} when nothing suitable was found (the next
+## Returns {distance, reversed, lane}, or {} when nothing suitable was found (the next
 ## refresh tries again).
 func _find_spawn_spot(road: TrafficRoadNetwork.Road, center: Vector3) -> Dictionary:
 	var length := TrafficLane.xz_length(road.points)
@@ -435,7 +435,6 @@ func _find_spawn_spot(road: TrafficRoadNetwork.Road, center: Vector3) -> Diction
 	var margin := _SPAWN_JUNCTION_MARGIN
 	if length < margin * 2.0 + 4.0:
 		return {}
-	var offset := _lane_offset_for(road)
 	# Try several spots and take the one nearest the player that is out of sight,
 	# so traffic fills the space around the player rather than only the far edge.
 	var best := {}
@@ -444,7 +443,8 @@ func _find_spawn_spot(road: TrafficRoadNetwork.Road, center: Vector3) -> Diction
 		var reversed := not road.one_way and _rng.randf() < 0.5
 		var pts := _reverse_points(road.points) if reversed else road.points
 		var dist := _rng.randf_range(margin, length - margin)
-		var pos := TrafficLane.point_on_lane(pts, dist, offset)
+		var lane := TrafficRoadNetwork.pick_lane(road, reversed, _rng.randf())
+		var pos := TrafficLane.point_on_lane(pts, dist, _lane_offset_for(road, reversed, lane))
 		if _out_of_range(pos, center, active_radius):
 			continue
 		var d := Vector2(pos.x - center.x, pos.z - center.z).length()
@@ -454,7 +454,7 @@ func _find_spawn_spot(road: TrafficRoadNetwork.Road, center: Vector3) -> Diction
 			continue
 		if not _is_hidden_spawn(pos):
 			continue
-		best = {"distance": dist, "reversed": reversed}
+		best = {"distance": dist, "reversed": reversed, "lane": lane}
 		best_dist = d
 	return best
 
@@ -555,8 +555,8 @@ func _continue_car(car: TrafficCar) -> bool:
 	if cont == null:
 		return false
 	var path := _reverse_points(cont.road.points) if cont.reversed else cont.road.points
-	var lane_start := TrafficRoadNetwork.junction_lane_offset(road, not car.is_reversed(), cont)
-	car.continue_route(path, car.overshoot(), cont.road.segment_id, cont.reversed, _lane_offset_for(cont.road), lane_start)
+	var lane_start := TrafficRoadNetwork.junction_lane_offset(road, not car.is_reversed(), cont, car.lane)
+	car.continue_route(path, car.overshoot(), cont.road.segment_id, cont.reversed, _lane_offset_for(cont.road, cont.reversed, car.lane), lane_start)
 	car.cruise_speed = _cruise_for(cont.road, car)
 	car.on_roundabout = cont.road.roundabout
 	_set_successor(car, cont.road, cont.reversed)
@@ -577,11 +577,11 @@ func _set_successor(car: TrafficCar, road: TrafficRoadNetwork.Road, reversed: bo
 	var head: TrafficRoadNetwork.Continuation = plan[0]
 	var pts := _reverse_points(head.road.points) if head.reversed else head.road.points
 	var node := road.start_node if reversed else road.end_node
-	var junction_offset := TrafficRoadNetwork.junction_lane_offset(road, not reversed, head)
+	var junction_offset := TrafficRoadNetwork.junction_lane_offset(road, not reversed, head, car.lane)
 	var next_end := NAN
 	if plan.size() > 1:
-		next_end = TrafficRoadNetwork.junction_lane_offset(head.road, not head.reversed, plan[1])
-	car.set_next_route(pts, _lane_offset_for(head.road), node, junction_offset, next_end)
+		next_end = TrafficRoadNetwork.junction_lane_offset(head.road, not head.reversed, plan[1], car.lane)
+	car.set_next_route(pts, _lane_offset_for(head.road, head.reversed, car.lane), node, junction_offset, next_end)
 
 
 static func _cruise_for(road: TrafficRoadNetwork.Road, car: TrafficCar) -> float:
@@ -630,13 +630,14 @@ static func _connects(road: TrafficRoadNetwork.Road, reversed: bool, cont: Traff
 ## two-way road gets a direction coin-flip, which is what makes both lanes carry
 ## traffic; the spawner decides the direction itself (it needs it to test the
 ## spot) and passes choose_direction = false.
-func _assign_to_road(car: TrafficCar, road: TrafficRoadNetwork.Road, start_distance: float, reversed: bool = false, choose_direction: bool = true) -> void:
+func _assign_to_road(car: TrafficCar, road: TrafficRoadNetwork.Road, start_distance: float, reversed: bool = false, choose_direction: bool = true, lane: int = -1) -> void:
 	if choose_direction and not reversed and not road.one_way:
 		reversed = _rng.randf() < 0.5
 	var path := _reverse_points(road.points) if reversed else road.points
+	car.lane = lane if lane >= 0 else TrafficRoadNetwork.pick_lane(road, reversed, _rng.randf())
 	car.apply_spec(TrafficVehicleSpec.random(_rng, road.width))
 	car.cruise_speed = _cruise_for(road, car)
-	car.set_route(path, start_distance, road.segment_id, reversed, _lane_offset_for(road))
+	car.set_route(path, start_distance, road.segment_id, reversed, _lane_offset_for(road, reversed, car.lane))
 	car.on_roundabout = road.roundabout
 	# Seed a fresh long-term plan from this road/direction so the car has an
 	# intention the moment it's placed (rather than deciding only when it reaches
@@ -686,9 +687,10 @@ func road_under(pos: Vector3, heading: Vector3) -> TrafficRoadNetwork.Road:
 	return _network.road_under(pos, heading)
 
 
-## How far right of the centreline a car on this road should drive, in meters.
-func _lane_offset_for(road: TrafficRoadNetwork.Road) -> float:
-	return TrafficRoadNetwork.lane_offset(road)
+## How far right of the centreline a car in this lane of the road should drive, in
+## meters.
+func _lane_offset_for(road: TrafficRoadNetwork.Road, reversed: bool = false, lane: int = 0) -> float:
+	return TrafficRoadNetwork.lane_offset(road, lane, reversed)
 
 
 ## Instance a new pooled traffic car and track it.

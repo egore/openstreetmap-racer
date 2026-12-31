@@ -63,6 +63,23 @@ class Road:
 	## Part of a roundabout / circular junction: circulating traffic has priority
 	## over cars entering it.
 	var roundabout: bool = false
+	## Lanes driving along the centreline's direction and against it. A one-way
+	## road has only forward lanes; the default is the single lane each way of an
+	## ordinary two-way street.
+	var lanes_forward: int = 1
+	var lanes_backward: int = 1
+
+	## Lanes available to a car travelling in the given direction.
+	func lanes_toward(reversed: bool) -> int:
+		if one_way:
+			return maxi(lanes_forward, 1)
+		return maxi(lanes_backward if reversed else lanes_forward, 1)
+
+	## Lanes across the whole carriageway, both directions together.
+	func lanes_total() -> int:
+		if one_way:
+			return maxi(lanes_forward, 1)
+		return maxi(lanes_forward, 1) + maxi(lanes_backward, 1)
 
 ## Highway classes we let AI cars drive on. Footways, cycleways, steps, etc. are
 ## excluded — pedestrians/bikes aren't modelled and a block-car on a 1 m path
@@ -536,14 +553,31 @@ func plan_route(road: Road, reversed: bool, steps: int, rng: RandomNumberGenerat
 
 ## How far right of its centreline a car drives on this road, in metres.
 ##
-## A two-way road gives each direction half the carriageway and a car sits in the
-## middle of its half, a quarter of the width to the right of the centreline. A
-## one-way road uses the whole carriageway for one direction, so its cars stay
-## centred.
-static func lane_offset(road: Road) -> float:
-	if road.one_way:
-		return 0.0
-	return maxf(road.width * 0.25, 0.0)
+## The carriageway is cut into equal lanes and a car sits in the middle of one.
+## `lane` counts from the kerb on the car's right (0 is the right-hand lane) and
+## is clamped to the lanes that run its way, `reversed` being whether it drives
+## against the centreline. With one lane each way that is a quarter of the width
+## to the right of the centreline on a two-way road, and the centreline itself on
+## a one-way road.
+static func lane_offset(road: Road, lane: int = 0, reversed: bool = false) -> float:
+	var lane_width := maxf(road.width, 0.0) / road.lanes_total()
+	var index := clampi(lane, 0, road.lanes_toward(reversed) - 1)
+	return road.width * 0.5 - (index + 0.5) * lane_width
+
+
+## The lane (see `lane_offset`) a new car takes on a road, from a uniform `roll`
+## in [0, 1). Traffic keeps right, so each lane further left is less likely.
+static func pick_lane(road: Road, reversed: bool, roll: float) -> int:
+	var count := road.lanes_toward(reversed)
+	var total := 0.0
+	for i: int in range(count):
+		total += 1.0 / (i + 1.0)
+	var left := roll * total
+	for i: int in range(count):
+		left -= 1.0 / (i + 1.0)
+		if left < 0.0:
+			return i
+	return count - 1
 
 
 ## Cosine of the sharpest bend that still counts as carrying straight on.
@@ -559,13 +593,20 @@ const _STRAIGHT_ON_COS := 0.9
 ## each lane on its own road's line would run in the same place for the last
 ## stretch. NAN when the car turns, so each road keeps its own lane and the turn
 ## rounds the difference.
-static func junction_lane_offset(road: Road, exiting_at_end: bool, cont: Continuation) -> float:
-	var own := lane_offset(road)
-	var next := lane_offset(cont.road)
+##
+## Between two roads of the same kind (both one-way or both two-way) there is no
+## fork to keep apart, so the lanes meet halfway and a car in a left-hand lane is
+## not pushed over to the kerb. `lane` is the car's lane on `road` (see
+## `lane_offset`); it keeps to that lane on the next road as far as it has one.
+static func junction_lane_offset(road: Road, exiting_at_end: bool, cont: Continuation, lane: int = 0) -> float:
+	var own := lane_offset(road, lane, not exiting_at_end)
+	var next := lane_offset(cont.road, lane, cont.reversed)
 	if is_equal_approx(own, next):
 		return own
 	if _straightness(_exit_direction(road, exiting_at_end), cont) < _STRAIGHT_ON_COS:
 		return NAN
+	if road.one_way == cont.road.one_way:
+		return (own + next) * 0.5
 	return maxf(own, next)
 
 
@@ -704,6 +745,7 @@ func _roads_from_way(way: OSMParser.OSMWay, osm_data: OSMParser.OSMData, junctio
 	var width := _width_for_way(way, highway_type)
 	var one_way := _is_one_way(way.tags)
 	var speed_limit := speed_limit_for(way.tags, highway_type)
+	var lanes := _lanes_for_way(way.tags, highway_type, one_way)
 
 	# Walk the way, cutting a new segment every time we pass an interior junction
 	# node. Each cut node is shared between the segment ending there and the next
@@ -726,6 +768,8 @@ func _roads_from_way(way: OSMParser.OSMWay, osm_data: OSMParser.OSMData, junctio
 			var seg := _make_segment(
 				way.id, highway_type, width, one_way, present_ids, seg_start, i, span)
 			if seg != null:
+				seg.lanes_forward = lanes.x
+				seg.lanes_backward = lanes.y
 				seg.speed_limit = speed_limit
 				seg.roundabout = _is_roundabout(way.tags)
 				seg.name = String(way.tags.get("name", ""))
@@ -775,6 +819,27 @@ static func _width_for_way(way: OSMParser.OSMWay, highway_type: String) -> float
 		if explicit > 0.0:
 			width = explicit
 	return width
+
+
+## Lanes (forward, backward) a way carries, read from the same tags the painted
+## lane lines are, so cars run in the lanes the player sees. A one-way road puts
+## every lane forward. A two-way road keeps at least one lane each way: one the
+## tags leave without any (an undivided street, or only one direction given) is
+## split evenly instead.
+static func _lanes_for_way(tags: Dictionary, highway_type: String, one_way: bool) -> Vector2i:
+	var spec := RoadLaneSpec.from_tags(highway_type, tags)
+	if one_way:
+		return Vector2i(maxi(spec.lane_count, 1), 0)
+	var forward := spec.forward_lanes
+	var backward := spec.backward_lanes
+	if forward < 1 or backward < 1:
+		if RoadLaneSpec.UNDIVIDED_TYPES.has(highway_type):
+			forward = maxi(ceili(spec.lane_count / 2.0), 1)
+			backward = maxi(spec.lane_count - forward, 1)
+		else:
+			forward = maxi(forward, 1)
+			backward = maxi(backward, 1)
+	return Vector2i(forward, backward)
 
 
 ## Total length of an ordered polyline in the XZ meters it's expressed in.

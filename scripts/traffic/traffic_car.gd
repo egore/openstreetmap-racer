@@ -99,6 +99,10 @@ var deck_sampler: Callable = Callable()
 var junction_granted: bool = true
 ## True when the route ends at a dead end and the car has stopped at the end of it.
 var dead_end: bool = false
+## The lane this car keeps to, counted from the kerb on its right (0 is the
+## right-hand lane). The manager carries it across junctions; a road with fewer
+## lanes clamps it.
+var lane: int = 0
 
 var _lane_offset: float = 0.0
 ## Where the current lane starts and ends, right of the centreline, when that is

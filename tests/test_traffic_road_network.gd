@@ -350,3 +350,95 @@ func test_a_car_under_the_bridge_is_not_put_on_its_deck() -> void:
 func test_beside_the_deck_there_is_no_deck() -> void:
 	var net := _overpass_net()
 	assert_bool(is_nan(net.deck_height_at(0.0, 30.0, 5.0))).is_true()
+
+
+# ─── Lanes ───────────────────────────────────────────────────────────────────
+
+func _laned(width: float, forward: int, backward: int, one_way: bool = false) -> TrafficRoadNetwork.Road:
+	var road := TrafficRoadNetwork.Road.new()
+	road.width = width
+	road.lanes_forward = forward
+	road.lanes_backward = backward
+	road.one_way = one_way
+	return road
+
+
+func test_one_lane_each_way_keeps_the_middle_of_the_right_half() -> void:
+	assert_float(TrafficRoadNetwork.lane_offset(_laned(8.0, 1, 1))).is_equal_approx(2.0, 0.001)
+
+
+func test_a_one_way_road_of_two_lanes_has_a_lane_either_side_of_the_centreline() -> void:
+	var road := _laned(7.0, 2, 0, true)
+	assert_float(TrafficRoadNetwork.lane_offset(road, 0)).is_equal_approx(1.75, 0.001)
+	assert_float(TrafficRoadNetwork.lane_offset(road, 1)).is_equal_approx(-1.75, 0.001)
+
+
+func test_two_lanes_each_way_are_numbered_from_the_kerb() -> void:
+	var road := _laned(14.0, 2, 2)
+	assert_float(TrafficRoadNetwork.lane_offset(road, 0)).is_equal_approx(5.25, 0.001)
+	assert_float(TrafficRoadNetwork.lane_offset(road, 1)).is_equal_approx(1.75, 0.001)
+
+
+func test_a_lane_the_road_does_not_have_falls_back_to_its_leftmost() -> void:
+	var road := _laned(14.0, 2, 2)
+	assert_float(TrafficRoadNetwork.lane_offset(road, 5)).is_equal_approx(1.75, 0.001)
+
+
+func test_lanes_follow_the_direction_of_travel() -> void:
+	# Three lanes, two forward: the single backward lane is the one next to the
+	# opposite kerb, 7/3 of a lane from the forward kerb.
+	var road := _laned(10.5, 2, 1)
+	assert_float(TrafficRoadNetwork.lane_offset(road, 0, false)).is_equal_approx(3.5, 0.001)
+	assert_float(TrafficRoadNetwork.lane_offset(road, 0, true)).is_equal_approx(3.5, 0.001)
+	assert_float(TrafficRoadNetwork.lane_offset(road, 1, false)).is_equal_approx(0.0, 0.001)
+	assert_float(TrafficRoadNetwork.lane_offset(road, 1, true)).is_equal_approx(3.5, 0.001)
+
+
+func test_pick_lane_stays_within_the_lanes_that_run_that_way() -> void:
+	var road := _laned(10.5, 2, 1)
+	for roll: float in [0.0, 0.3, 0.7, 0.999]:
+		assert_int(TrafficRoadNetwork.pick_lane(road, true, roll)).is_equal(0)
+		assert_int(TrafficRoadNetwork.pick_lane(road, false, roll)).is_between(0, 1)
+
+
+func test_pick_lane_favours_the_right_hand_lane_but_uses_the_others() -> void:
+	var road := _laned(14.0, 2, 2)
+	assert_int(TrafficRoadNetwork.pick_lane(road, false, 0.0)).is_equal(0)
+	assert_int(TrafficRoadNetwork.pick_lane(road, false, 0.5)).is_equal(0)
+	assert_int(TrafficRoadNetwork.pick_lane(road, false, 0.95)).is_equal(1)
+
+
+func test_lane_counts_are_read_from_the_way_tags() -> void:
+	var road := _first_road(_data_with_road("primary", 100.0, {"lanes": "4"}))
+	assert_int(road.lanes_forward).is_equal(2)
+	assert_int(road.lanes_backward).is_equal(2)
+	road = _first_road(_data_with_road("primary", 100.0, {"lanes": "5", "lanes:backward": "3"}))
+	assert_int(road.lanes_forward).is_equal(2)
+	assert_int(road.lanes_backward).is_equal(3)
+
+
+func test_a_one_way_road_puts_every_lane_forward() -> void:
+	var road := _first_road(_data_with_road("primary", 100.0, {"lanes": "3", "oneway": "yes"}))
+	assert_int(road.lanes_forward).is_equal(3)
+	assert_int(road.lanes_backward).is_equal(0)
+
+
+func test_an_untagged_street_has_one_lane_each_way() -> void:
+	for type: String in ["residential", "service"]:
+		var road := _first_road(_data_with_road(type, 100.0))
+		assert_int(road.lanes_forward).is_equal(1)
+		assert_int(road.lanes_backward).is_equal(1)
+
+
+func test_a_two_way_road_always_keeps_a_lane_each_way() -> void:
+	var road := _first_road(_data_with_road("primary", 100.0, {"lanes": "1"}))
+	assert_int(road.lanes_forward).is_equal(1)
+	assert_int(road.lanes_backward).is_equal(1)
+
+
+func test_a_multi_lane_road_is_offered_more_than_one_lane_to_cars() -> void:
+	var road := _first_road(_data_with_road("primary", 100.0, {"lanes": "4"}))
+	var seen := {}
+	for roll: float in [0.0, 0.5, 0.95]:
+		seen[TrafficRoadNetwork.pick_lane(road, false, roll)] = true
+	assert_int(seen.size()).is_equal(2)

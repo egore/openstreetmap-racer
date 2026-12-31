@@ -158,3 +158,30 @@ func test_spawned_cars_are_given_the_terrain_to_ride() -> void:
 func test_without_a_loaded_world_the_terrain_height_is_unknown() -> void:
 	# NAN tells the car to fall back to its own route rather than to height 0.
 	assert_bool(is_nan(_make_manager()._terrain_height(0.0, 0.0))).is_true()
+
+
+func test_cars_spread_over_the_lanes_of_a_multi_lane_road() -> void:
+	var mgr := _make_manager()
+	var road := _straight_road(true)
+	road.width = 7.0
+	road.lanes_forward = 2
+	var lanes := {}
+	for i in range(60):
+		var car := _make_car()
+		mgr._assign_to_road(car, road, 50.0)
+		lanes[car.lane] = true
+	assert_int(lanes.size()).is_equal(2)
+
+
+func test_a_car_in_the_left_lane_drives_left_of_one_in_the_right_lane() -> void:
+	var mgr := _make_manager()
+	var road := _straight_road(true)
+	road.width = 7.0
+	road.lanes_forward = 2
+	var right := _make_car()
+	mgr._assign_to_road(right, road, 50.0, false, false, 0)
+	var left := _make_car()
+	mgr._assign_to_road(left, road, 50.0, false, false, 1)
+	# Heading east (+X), the driver's right is +Z.
+	assert_float(right.global_position.z).is_equal_approx(1.75, 0.05)
+	assert_float(left.global_position.z).is_equal_approx(-1.75, 0.05)
