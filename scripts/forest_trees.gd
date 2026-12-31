@@ -10,7 +10,8 @@ extends RefCounted
 ## Near the camera a flat quad would show, so the full models are kept too, in
 ## CHUNK-sized MultiMeshes that Godot drops beyond NEAR_FADE_END plus the chunk's
 ## reach. Between NEAR_FADE_START and NEAR_FADE_END the two dither into each
-## other per tree (tree_fade.gdshaderinc).
+## other per tree (tree_fade.gdshaderinc). The same shaders dither away a tree
+## that stands between the camera and the car (ForestFader).
 
 const ATLAS_INFO := "res://assets/vegetation/tree_impostors.tres"
 const ALBEDO_ATLAS := "res://assets/vegetation/tree_impostors_albedo.png"
@@ -227,6 +228,7 @@ static func _near_mesh(model: String) -> ArrayMesh:
 				mat.set_shader_parameter("roughness", src.roughness)
 				mat.set_shader_parameter("metallic", src.metallic)
 				mat.set_shader_parameter("specular", src.metallic_specular)
+			mat.set_shader_parameter("tree_size", mesh.get_aabb().size.y)
 			_set_fade(mat)
 			mesh.surface_set_material(s, mat)
 	_near_meshes[model] = mesh

@@ -27,6 +27,7 @@ varying vec3 axis_x;
 varying vec3 axis_z;
 varying float angle0;
 varying float fade;
+varying float hidden;
 
 void vertex() {
 	vec3 origin = MODEL_MATRIX[3].xyz;
@@ -44,6 +45,7 @@ void vertex() {
 
 	float frame = INSTANCE_CUSTOM.g * s;
 	float pad = INSTANCE_CUSTOM.b * s;
+	hidden = tree_hidden(origin, frame);
 	vec3 world = origin + r * (VERTEX.x * frame) + vec3(0.0, VERTEX.y * frame - pad, 0.0);
 
 	float step_angle = TAU / float(views);
@@ -57,8 +59,9 @@ void vertex() {
 	layer0 = row * views + k0;
 	layer1 = row * views + (k0 + 1) % views;
 
-	// Nothing to draw where the model shows instead; collapse the quad.
-	if (fade <= 0.0) {
+	// Nothing to draw where the model shows instead, or where the tree blocks
+	// the car from the camera; collapse the quad.
+	if (fade <= 0.0 || hidden >= 1.0) {
 		world = origin;
 	}
 	VERTEX = (VIEW_MATRIX * vec4(world, 1.0)).xyz;
@@ -73,7 +76,8 @@ vec3 view_normal(vec3 encoded, float angle) {
 }
 
 void fragment() {
-	if (fade < 1.0 && tree_dither(FRAGCOORD.xy) >= fade) {
+	float threshold = tree_dither(FRAGCOORD.xy);
+	if ((fade < 1.0 && threshold >= fade) || threshold < hidden) {
 		discard;
 	}
 	vec4 a0 = texture(albedo_atlas, vec3(UV, float(layer0)));

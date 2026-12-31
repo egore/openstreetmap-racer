@@ -17,6 +17,7 @@
 [ext_resource type="Shader" uid="uid://6px6s5m73t2k" path="res://scripts/shaders/speed_blur.gdshader" id="15_blurshader"]
 [ext_resource type="Script" path="res://scripts/top_down_camera.gd" id="16_topdown"]
 [ext_resource type="Script" path="res://scripts/building_fader.gd" id="28_fader"]
+[ext_resource type="Script" path="res://scripts/forest_fader.gd" id="29_forest_fader"]
 [ext_resource type="Script" path="res://scripts/hud_style.gd" id="17_hud"]
 [ext_resource type="Script" path="res://scripts/pause_menu.gd" id="18_pause"]
 [ext_resource type="FontFile" path="res://assets/ui/fonts/BarlowCondensed-SemiBold.ttf" id="19_display"]
@@ -169,6 +170,10 @@ tile_manager_path = NodePath("../OSMTileManager")
 
 [node name="BuildingFader" type="Node" parent="."]
 script = ExtResource("28_fader")
+target_path = NodePath("../Car")
+
+[node name="ForestFader" type="Node" parent="."]
+script = ExtResource("29_forest_fader")
 target_path = NodePath("../Car")
 
 [node name="TrafficManager" type="Node3D" parent="." unique_id=1042673343]

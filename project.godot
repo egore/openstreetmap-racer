@@ -225,3 +225,11 @@ vegetation_camera={
 "type": "vec3",
 "value": Vector3(0, 0, 0)
 }
+sight_eye={
+"type": "vec3",
+"value": Vector3(0, 0, 0)
+}
+sight_target={
+"type": "vec3",
+"value": Vector3(0, 0, 0)
+}
