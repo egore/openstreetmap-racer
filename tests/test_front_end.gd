@@ -91,6 +91,19 @@ func test_title_screen_offers_both_modes_and_focuses_the_run() -> void:
 	assert_str(title.best_label.text).contains("THREE MINUTES")
 
 
+func test_title_screen_opens_the_options_in_place_of_the_map_chooser() -> void:
+	var title := _make_title("user://_test_no_profile.cfg")
+	await _frames(2)
+	assert_bool(title.options_panel.visible).is_false()
+	title.map_button.pressed.emit()
+	assert_bool(title.map_panel.visible).is_true()
+	title.options_button.pressed.emit()
+	assert_bool(title.options_panel.visible).is_true()
+	assert_bool(title.map_panel.visible).is_false()
+	title.map_button.pressed.emit()
+	assert_bool(title.options_panel.visible).is_false()
+
+
 func test_title_screen_shows_the_personal_best() -> void:
 	_use_map(LocationStoreScript.DEFAULT)
 	var path := "user://_test_title_profile.cfg"

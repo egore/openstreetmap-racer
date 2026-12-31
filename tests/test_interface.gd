@@ -18,7 +18,7 @@ func _make_menu() -> CanvasLayer:
 
 func test_menu_keeps_all_game_controls() -> void:
 	var menu := _make_menu()
-	for name in ["DayNightToggle", "WetWeatherToggle", "SpeedBlurToggle", "GrassToggle", "DrivingAssistsToggle", "UnitsToggle", "DebugLabelsToggle", "FrameTracerToggle"]:
+	for name in ["MusicToggle", "DayNightToggle", "WetWeatherToggle", "SpeedBlurToggle", "GrassToggle", "DrivingAssistsToggle", "UnitsToggle", "DebugLabelsToggle", "FrameTracerToggle"]:
 		assert_object(menu.get_node(SETTINGS + name)).is_instanceof(CheckButton)
 	for name in ["ResumeButton", "ExitRow/MainMenuButton", "ExitRow/QuitButton", "DumpFrameTimesButton"]:
 		assert_object(menu.get_node(SETTINGS + name)).is_instanceof(Button)

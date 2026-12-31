@@ -476,7 +476,7 @@ text = "ESC  RETURN TO THE ROAD"
 custom_minimum_size = Vector2(340, 0)
 layout_mode = 2
 size_flags_horizontal = 3
-theme_override_constants/separation = 8
+theme_override_constants/separation = 6
 
 [node name="SettingsTitle" type="Label" parent="PauseMenu/CenterContainer/Panel/Margin/Columns/Settings"]
 layout_mode = 2
@@ -515,6 +515,12 @@ text = "Driving assists"
 custom_minimum_size = Vector2(0, 38)
 layout_mode = 2
 text = "US units (mph)"
+
+[node name="MusicToggle" type="CheckButton" parent="PauseMenu/CenterContainer/Panel/Margin/Columns/Settings"]
+custom_minimum_size = Vector2(0, 38)
+layout_mode = 2
+button_pressed = true
+text = "Background music"
 
 [node name="Diagnostics" type="Label" parent="PauseMenu/CenterContainer/Panel/Margin/Columns/Settings"]
 layout_mode = 2

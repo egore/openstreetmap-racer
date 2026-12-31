@@ -20,6 +20,7 @@ const GrassFieldScript := preload("res://scripts/grass_field.gd")
 const SprintRouteScript := preload("res://scripts/sprint_route.gd")
 const NavigationScript := preload("res://scripts/navigation.gd")
 const LocationStoreScript := preload("res://scripts/location_store.gd")
+const GameOptions := preload("res://scripts/game_options.gd")
 
 ## Free-drive destinations (N) are planned this far away, in metres of driving.
 const DESTINATION_MIN_DISTANCE := 900.0
@@ -74,6 +75,7 @@ const _WARMUP_FRAMES := 30
 ## WorldEnvironment and SkyController via its exported paths; referenced here for
 ## discoverability and so effect toggles can be reached from the composition root.
 @onready var post_processing: PostProcessing = $PostProcessing
+@onready var music_toggle: CheckButton = $PauseMenu/CenterContainer/Panel/Margin/Columns/Settings/MusicToggle
 @onready var day_night_toggle: CheckButton = $PauseMenu/CenterContainer/Panel/Margin/Columns/Settings/DayNightToggle
 @onready var debug_labels_toggle: CheckButton = $PauseMenu/CenterContainer/Panel/Margin/Columns/Settings/DebugLabelsToggle
 @onready var wet_weather_toggle: CheckButton = $PauseMenu/CenterContainer/Panel/Margin/Columns/Settings/WetWeatherToggle
@@ -181,8 +183,16 @@ func _ready() -> void:
 	quit_button.pressed.connect(_on_quit_pressed)
 	main_menu_button.pressed.connect(SceneFlowScript.go_to_title.bind(get_tree()))
 
+	# The pause menu has already loaded the saved options into its toggles; each
+	# block below starts the world from the saved value, then reflects the
+	# resulting state back in the toggle.
+
+	# Music: starts with the drive (see _on_world_ready), unless switched off.
+	music_toggle.toggled.connect(_on_music_toggled)
+
 	# Day/night toggle: reflect the controller's starting state in the checkbox,
 	# then let the user flip it. The controller owns the actual transition.
+	sky_controller.set_day(GameOptions.get_option(GameOptions.DAYTIME))
 	day_night_toggle.button_pressed = sky_controller.is_day()
 	_update_day_night_label(sky_controller.is_day())
 	day_night_toggle.toggled.connect(_on_day_night_toggled)
@@ -190,22 +200,25 @@ func _ready() -> void:
 	# Debug-labels toggle: off by default. The asset placer creates labels hidden
 	# and adds them to the "debug_labels" group; the toggle flips their visibility
 	# and tells the tile manager so newly streamed tiles match.
-	debug_labels_toggle.button_pressed = false
+	_on_debug_labels_toggled(GameOptions.get_option(GameOptions.DEBUG_LABELS))
 	debug_labels_toggle.toggled.connect(_on_debug_labels_toggled)
 
 	# Wet-weather toggle: reflect the controller's starting state, then let the user
 	# flip rain on/off. Mirrors the F5 shortcut, which shares the same setter so the
 	# checkbox and key never disagree.
+	weather_controller.set_wet(GameOptions.get_option(GameOptions.WET_ROADS))
 	wet_weather_toggle.button_pressed = weather_controller.is_wet()
 	wet_weather_toggle.toggled.connect(_on_wet_weather_toggled)
 
 	# Speed-blur toggle: the effect is cosmetic and the most likely thing to turn
 	# off on a weak GPU, so it gets its own switch alongside the other effects.
+	speed_blur.enabled = GameOptions.get_option(GameOptions.MOTION_BLUR)
 	speed_blur_toggle.button_pressed = speed_blur.enabled
 	speed_blur_toggle.toggled.connect(_on_speed_blur_toggled)
 
 	# Grass toggle: the blades are the costliest purely cosmetic layer, so they
 	# get a switch for slower GPUs.
+	grass_field.set_enabled(GameOptions.get_option(GameOptions.GRASS))
 	grass_toggle.button_pressed = grass_field.enabled
 	grass_toggle.toggled.connect(grass_field.set_enabled)
 
@@ -218,6 +231,8 @@ func _ready() -> void:
 	# Frame-tracer toggle: reflect the tracer's current state (it can be enabled
 	# non-interactively via OSMRACER_TRACE=1), then let the user flip it. Shares the
 	# same setter as the F3 shortcut. The "Dump Frame Times" button mirrors F4.
+	if GameOptions.get_option(GameOptions.FRAME_TRACER):
+		FrameTracerScript.set_enabled(true)
 	frame_tracer_toggle.button_pressed = FrameTracerScript.is_enabled()
 	frame_tracer_toggle.toggled.connect(_on_frame_tracer_toggled)
 	dump_frame_times_button.pressed.connect(FrameTracerScript.dump_summary)
@@ -420,7 +435,8 @@ func _on_world_ready(_osm_data: OSMParser.OSMData) -> void:
 	street_banner.reset()
 	world_ready.emit()
 	car.set_engine_muted(false)
-	music.play()
+	if music_toggle.button_pressed:
+		music.play()
 	if _run != null:
 		_run.road_network = traffic_manager.road_network()
 		_run.begin()
@@ -508,6 +524,14 @@ func _on_day_night_changed(is_day: bool) -> void:
 	headlights.set_on(not is_day)
 	traffic_manager.set_night(not is_day)
 	street_lamp_lights.set_on(not is_day)
+
+## Menu toggle flipped: play or silence the background music. Switching it on
+## before the world is ready is left to _on_world_ready, which starts the music.
+func _on_music_toggled(enabled: bool) -> void:
+	if not enabled:
+		music.stop()
+	elif _is_world_ready and not music.playing:
+		music.play()
 
 ## Menu toggle flipped: show or hide every debug label in the world and tell the
 ## tile manager so labels on tiles that stream in later match the setting.

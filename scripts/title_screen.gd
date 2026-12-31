@@ -7,6 +7,8 @@ const SceneFlowScript := preload("res://scripts/scene_flow.gd")
 const RunSessionScript := preload("res://scripts/run_session.gd")
 const ProfileStoreScript := preload("res://scripts/profile_store.gd")
 const CarSelectorScript := preload("res://scripts/car_selector.gd")
+const OptionsPanelScript := preload("res://scripts/options_panel.gd")
+const GameOptions := preload("res://scripts/game_options.gd")
 const LocationStoreScript := preload("res://scripts/location_store.gd")
 
 var kudos_attack_button: Button
@@ -18,6 +20,8 @@ var car_selector: PanelContainer
 var map_button: Button
 var map_panel: PanelContainer
 var map_list: ItemList
+var options_button: Button
+var options_panel: PanelContainer
 var best_label: Label
 var sprint_best_label: Label
 
@@ -32,14 +36,19 @@ func _ready() -> void:
 	_build_ui()
 	_build_car_selector()
 	_build_map_panel()
+	_build_options_panel()
 	_show_records()
 	kudos_attack_button.pressed.connect(_start.bind(RunSessionScript.Mode.KUDOS_ATTACK))
 	sprint_button.pressed.connect(_start.bind(RunSessionScript.Mode.SPRINT))
 	free_drive_button.pressed.connect(_start.bind(RunSessionScript.Mode.FREE_DRIVE))
 	quit_button.pressed.connect(_on_quit_pressed)
 	car_button.pressed.connect(car_selector.open)
-	map_button.pressed.connect(func() -> void: map_panel.visible = true)
+	map_button.pressed.connect(_open_map_panel)
 	map_list.item_selected.connect(_on_map_selected)
+	options_button.pressed.connect(_open_options_panel)
+	options_panel.music_toggled.connect(_on_music_toggled)
+	if not GameOptions.get_option(GameOptions.MUSIC):
+		$Music.stop()
 	kudos_attack_button.grab_focus.call_deferred()
 
 
@@ -49,6 +58,24 @@ func _start(mode: RunSessionScript.Mode) -> void:
 
 func _on_quit_pressed() -> void:
 	get_tree().quit()
+
+
+## The two panels share the right-hand side, so only one is open at a time.
+func _open_map_panel() -> void:
+	options_panel.close()
+	map_panel.visible = true
+
+
+func _open_options_panel() -> void:
+	map_panel.visible = false
+	options_panel.open()
+
+
+func _on_music_toggled(enabled: bool) -> void:
+	if enabled:
+		$Music.play()
+	else:
+		$Music.stop()
 
 
 func _on_map_selected(index: int) -> void:
@@ -144,7 +171,7 @@ func _build_ui() -> void:
 	menu.name = "Menu"
 	menu.custom_minimum_size = Vector2(360, 0)
 	menu.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
-	menu.add_theme_constant_override("separation", 6)
+	menu.add_theme_constant_override("separation", 4)
 	column.add_child(menu)
 
 	kudos_attack_button = Button.new()
@@ -176,6 +203,10 @@ func _build_ui() -> void:
 	map_button = _mode_button("")
 	map_button.name = "MapButton"
 	menu.add_child(map_button)
+
+	options_button = _mode_button("OPTIONS")
+	options_button.name = "OptionsButton"
+	menu.add_child(options_button)
 
 	quit_button = Button.new()
 	quit_button.name = "QuitButton"
@@ -218,6 +249,13 @@ func _build_car_selector() -> void:
 	car_selector = CarSelectorScript.new()
 	car_selector.name = "CarSelector"
 	add_child(car_selector)
+
+
+## The options overlay, docked on the right like the map chooser. Added after
+## the rest of the UI so it draws on top.
+func _build_options_panel() -> void:
+	options_panel = OptionsPanelScript.new()
+	add_child(options_panel)
 
 
 ## The map chooser: the sample map plus every imported location. Docked on the
