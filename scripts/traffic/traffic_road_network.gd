@@ -534,6 +534,41 @@ func plan_route(road: Road, reversed: bool, steps: int, rng: RandomNumberGenerat
 	return route
 
 
+## How far right of its centreline a car drives on this road, in metres.
+##
+## A two-way road gives each direction half the carriageway and a car sits in the
+## middle of its half, a quarter of the width to the right of the centreline. A
+## one-way road uses the whole carriageway for one direction, so its cars stay
+## centred.
+static func lane_offset(road: Road) -> float:
+	if road.one_way:
+		return 0.0
+	return maxf(road.width * 0.25, 0.0)
+
+
+## Cosine of the sharpest bend that still counts as carrying straight on.
+const _STRAIGHT_ON_COS := 0.9
+
+
+## Where, right of the centreline, the lane crosses the junction a car reaches
+## when it leaves `road` (at its end when `exiting_at_end`) for `cont`. Both roads'
+## lanes have to meet there. When the two are not on the same offset and the car
+## carries straight on, that is the larger of the two: the lane of the two-way
+## road a one-way road runs into. Taking the larger offset on both sides keeps the
+## two carriageways of a fork apart where they converge on that road, which with
+## each lane on its own road's line would run in the same place for the last
+## stretch. NAN when the car turns, so each road keeps its own lane and the turn
+## rounds the difference.
+static func junction_lane_offset(road: Road, exiting_at_end: bool, cont: Continuation) -> float:
+	var own := lane_offset(road)
+	var next := lane_offset(cont.road)
+	if is_equal_approx(own, next):
+		return own
+	if _straightness(_exit_direction(road, exiting_at_end), cont) < _STRAIGHT_ON_COS:
+		return NAN
+	return maxf(own, next)
+
+
 ## Cosine threshold below which a continuation is treated as an illegal U-turn
 ## (~107°). Anything sharper is rejected unless it's the only way out.
 const _U_TURN_COS := -0.3

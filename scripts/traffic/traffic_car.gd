@@ -101,6 +101,10 @@ var junction_granted: bool = true
 var dead_end: bool = false
 
 var _lane_offset: float = 0.0
+## Where the current lane starts and ends, right of the centreline, when that is
+## not `_lane_offset`: NAN keeps the road's own lane. See TrafficLane.sliding_offset_polyline.
+var _lane_start: float = NAN
+var _lane_end: float = NAN
 var _path: PackedVector3Array = PackedVector3Array()
 var _path_length: float = 0.0
 var _way_id: int = -1
@@ -215,8 +219,8 @@ func apply_spec(s: TrafficVehicleSpec) -> void:
 ## and recycling. `path` is the road centreline in travel order and `lane_offset`
 ## how far to the driver's right of it the car drives. way_id / reversed identify
 ## the road for the manager; pass way_id = -1 for an anonymous route (a test).
-func set_route(path: PackedVector3Array, start_distance: float, way_id: int = -1, reversed: bool = false, lane_offset: float = 0.0) -> void:
-	_set_road(path, way_id, reversed, lane_offset)
+func set_route(path: PackedVector3Array, start_distance: float, way_id: int = -1, reversed: bool = false, lane_offset: float = 0.0, lane_start: float = NAN) -> void:
+	_set_road(path, way_id, reversed, lane_offset, lane_start)
 	_trim_in = 0.0
 	_next_lane = PackedVector3Array()
 	_next_trim = 0.0
@@ -251,10 +255,10 @@ func _set_parked(parked: bool) -> void:
 ## Continue onto the next road at a junction. The car keeps its speed and, when
 ## detailed, its exact position and heading: the route it has been following
 ## already ran through the turn and ends where the new road's own line begins.
-func continue_route(path: PackedVector3Array, start_distance: float, way_id: int, reversed: bool, lane_offset: float = 0.0) -> void:
+func continue_route(path: PackedVector3Array, start_distance: float, way_id: int, reversed: bool, lane_offset: float = 0.0, lane_start: float = NAN) -> void:
 	var carry := _s - _handoff_s
 	_held_node = _exit_node
-	_set_road(path, way_id, reversed, lane_offset)
+	_set_road(path, way_id, reversed, lane_offset, lane_start)
 	_trim_in = _next_trim
 	# The new road starts `_trim_in` metres past the junction node.
 	_hold_until = _JUNCTION_RADIUS - _trim_in + body_length * 0.5
@@ -272,10 +276,16 @@ func continue_route(path: PackedVector3Array, start_distance: float, way_id: int
 
 ## Tell the car which road follows the current one, so it can round the junction
 ## and see the next corner coming. `path` is that road's centreline in travel
-## order; pass an empty path for "no road follows" (a dead end).
-func set_next_route(path: PackedVector3Array, lane_offset: float = 0.0, junction_node: int = 0) -> void:
-	_next_lane = _lane_of(path, lane_offset) if path.size() >= 2 else PackedVector3Array()
-	_exit_node = junction_node if path.size() >= 2 else 0
+## order; pass an empty path for "no road follows" (a dead end). `junction_offset`
+## is where, right of the centreline, both lanes cross the junction when that is not
+## each road's own lane, and `next_end_offset` where the next road's lane ends.
+func set_next_route(path: PackedVector3Array, lane_offset: float = 0.0, junction_node: int = 0, junction_offset: float = NAN, next_end_offset: float = NAN) -> void:
+	var has_next := path.size() >= 2
+	_lane_end = junction_offset if has_next else NAN
+	if _path.size() >= 2:
+		_cur_lane = _lane_of(_path, _lane_offset, _lane_start, _lane_end)
+	_next_lane = _lane_of(path, lane_offset, junction_offset, next_end_offset) if has_next else PackedVector3Array()
+	_exit_node = junction_node if has_next else 0
 	var before := _s
 	_rebuild_route()
 	if _route != null:
@@ -288,17 +298,21 @@ func has_successor() -> bool:
 	return _next_lane.size() >= 2
 
 
-func _set_road(path: PackedVector3Array, way_id: int, reversed: bool, lane_offset: float) -> void:
+func _set_road(path: PackedVector3Array, way_id: int, reversed: bool, lane_offset: float, lane_start: float = NAN) -> void:
 	_path = path
 	_path_length = _polyline_length(path)
 	_way_id = way_id
 	_reversed = reversed
 	_lane_offset = lane_offset
-	_cur_lane = _lane_of(path, lane_offset) if path.size() >= 2 else PackedVector3Array()
+	_lane_start = lane_start
+	_lane_end = NAN
+	_cur_lane = _lane_of(path, lane_offset, lane_start) if path.size() >= 2 else PackedVector3Array()
 
 
-static func _lane_of(path: PackedVector3Array, offset: float) -> PackedVector3Array:
-	return TrafficLaneScript.smooth(TrafficLaneScript.offset_polyline(path, offset))
+static func _lane_of(path: PackedVector3Array, offset: float, start_offset: float = NAN, end_offset: float = NAN) -> PackedVector3Array:
+	var from := offset if is_nan(start_offset) else start_offset
+	var to := offset if is_nan(end_offset) else end_offset
+	return TrafficLaneScript.smooth(TrafficLaneScript.sliding_offset_polyline(path, offset, from, to))
 
 
 ## Join [current lane] + [rounded turn] + [next lane] into the one smooth line the

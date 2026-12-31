@@ -91,3 +91,43 @@ func test_route_lateral_offset_is_signed_to_the_right() -> void:
 	var route := TrafficRoute.from_polyline(PackedVector3Array([Vector3(0, 0, 0), Vector3(60, 0, 0)]))
 	assert_float(route.lateral_offset(Vector3(30, 0, 1.5), 30.0)).is_equal_approx(1.5, 0.01)
 	assert_float(route.lateral_offset(Vector3(30, 0, -1.5), 30.0)).is_equal_approx(-1.5, 0.01)
+
+
+func test_sliding_lane_starts_and_ends_where_asked_and_settles_between() -> void:
+	var east := PackedVector3Array([Vector3(0, 0, 0), Vector3(100, 0, 0)])
+	var lane := TrafficLane.sliding_offset_polyline(east, 0.0, 1.75, 1.75)
+	assert_float(lane[0].z).is_equal_approx(1.75, 0.001)
+	assert_float(lane[lane.size() - 1].z).is_equal_approx(1.75, 0.001)
+	assert_float(TrafficLane.point_at(lane, 50.0).z).is_equal_approx(0.0, 0.001)
+	assert_float(TrafficLane.xz_length(lane)).is_equal_approx(100.0, 0.5)
+
+
+func test_sliding_lane_moves_monotonically_over_the_slide() -> void:
+	var east := PackedVector3Array([Vector3(0, 0, 0), Vector3(100, 0, 0)])
+	var lane := TrafficLane.sliding_offset_polyline(east, 0.0, 2.0, 0.0)
+	var previous := INF
+	for p: Vector3 in lane:
+		if p.x > TrafficLane.LANE_SLIDE:
+			break
+		assert_float(p.z).is_less_equal(previous + 0.0001)
+		previous = p.z
+
+
+func test_sliding_lane_with_nothing_to_slide_is_the_plain_offset() -> void:
+	var bend := PackedVector3Array([Vector3(0, 0, 0), Vector3(50, 0, 0), Vector3(50, 0, 50)])
+	assert_array(TrafficLane.sliding_offset_polyline(bend, 2.0, 2.0, 2.0)).is_equal(TrafficLane.offset_polyline(bend, 2.0))
+
+
+func test_sliding_lane_on_a_short_road_leaves_room_for_both_slides() -> void:
+	var short := PackedVector3Array([Vector3(0, 0, 0), Vector3(10, 0, 0)])
+	var lane := TrafficLane.sliding_offset_polyline(short, 0.0, 1.5, 1.5)
+	assert_float(lane[0].z).is_equal_approx(1.5, 0.001)
+	assert_float(TrafficLane.point_at(lane, 5.0).z).is_equal_approx(0.0, 0.1)
+	assert_float(lane[lane.size() - 1].z).is_equal_approx(1.5, 0.001)
+
+
+func test_sliding_lane_keeps_height() -> void:
+	var climb := PackedVector3Array([Vector3(0, 0, 0), Vector3(100, 20, 0)])
+	var lane := TrafficLane.sliding_offset_polyline(climb, 0.0, 1.5, 1.5)
+	assert_float(TrafficLane.point_at(lane, 50.0).y).is_equal_approx(10.0, 0.05)
+	assert_float(lane[lane.size() - 1].y).is_equal_approx(20.0, 0.001)

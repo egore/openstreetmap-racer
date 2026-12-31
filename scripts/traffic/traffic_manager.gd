@@ -555,7 +555,8 @@ func _continue_car(car: TrafficCar) -> bool:
 	if cont == null:
 		return false
 	var path := _reverse_points(cont.road.points) if cont.reversed else cont.road.points
-	car.continue_route(path, car.overshoot(), cont.road.segment_id, cont.reversed, _lane_offset_for(cont.road))
+	var lane_start := TrafficRoadNetwork.junction_lane_offset(road, not car.is_reversed(), cont)
+	car.continue_route(path, car.overshoot(), cont.road.segment_id, cont.reversed, _lane_offset_for(cont.road), lane_start)
 	car.cruise_speed = _cruise_for(cont.road, car)
 	car.on_roundabout = cont.road.roundabout
 	_set_successor(car, cont.road, cont.reversed)
@@ -576,7 +577,11 @@ func _set_successor(car: TrafficCar, road: TrafficRoadNetwork.Road, reversed: bo
 	var head: TrafficRoadNetwork.Continuation = plan[0]
 	var pts := _reverse_points(head.road.points) if head.reversed else head.road.points
 	var node := road.start_node if reversed else road.end_node
-	car.set_next_route(pts, _lane_offset_for(head.road), node)
+	var junction_offset := TrafficRoadNetwork.junction_lane_offset(road, not reversed, head)
+	var next_end := NAN
+	if plan.size() > 1:
+		next_end = TrafficRoadNetwork.junction_lane_offset(head.road, not head.reversed, plan[1])
+	car.set_next_route(pts, _lane_offset_for(head.road), node, junction_offset, next_end)
 
 
 static func _cruise_for(road: TrafficRoadNetwork.Road, car: TrafficCar) -> float:
@@ -682,19 +687,8 @@ func road_under(pos: Vector3, heading: Vector3) -> TrafficRoadNetwork.Road:
 
 
 ## How far right of the centreline a car on this road should drive, in meters.
-##
-## A two-way road carries traffic in both directions, so each direction gets half
-## the carriageway; a car sits in the middle of its half — a quarter of the full
-## width to the right of the centreline. A one-way road uses the whole
-## carriageway for one direction, so its cars stay centred (offset 0). The result
-## is clamped so a very wide road doesn't push a small block car off the edge of
-## the asphalt onto the verge.
 func _lane_offset_for(road: TrafficRoadNetwork.Road) -> float:
-	if road.one_way:
-		return 0.0
-	# Keep the car's centre inside the right half: half the half-width, minus a
-	# small margin so a wide car body still sits fully on the asphalt.
-	return maxf(road.width * 0.25, 0.0)
+	return TrafficRoadNetwork.lane_offset(road)
 
 
 ## Instance a new pooled traffic car and track it.

@@ -21,6 +21,11 @@ const JUNCTION_RADIUS := 7.0
 ## A road is never trimmed by more than this share of its length for a junction
 ## fillet, so a short connecting stub still leaves something to drive on.
 const MAX_TRIM_SHARE := 0.45
+## Length (m) over which a lane slides sideways to meet the lane of the road it
+## joins, and the spacing (m) of the points that shape the slide. A road never
+## spends more than half its length on either end's slide.
+const LANE_SLIDE := 15.0
+const SLIDE_STEP := 1.5
 
 
 static func xz_length(points: PackedVector3Array) -> float:
@@ -58,9 +63,72 @@ static func end_direction(points: PackedVector3Array) -> Vector3:
 ## goes left), with mitred joins so the shifted line stays parallel around bends.
 ## The shift is purely horizontal so the road's height is preserved.
 static func offset_polyline(points: PackedVector3Array, offset: float) -> PackedVector3Array:
-	var n := points.size()
-	if n < 2 or absf(offset) < 0.0001:
+	if points.size() < 2 or absf(offset) < 0.0001:
 		return points
+	var offsets := PackedFloat32Array()
+	offsets.resize(points.size())
+	offsets.fill(offset)
+	return _shift(points, offsets)
+
+
+## Like `offset_polyline`, but the lane starts `start_offset` to the right and ends
+## `end_offset` to the right, sliding to `offset` along an S-curve over the first
+## and last `slide` metres. This is how a lane on a one-way road moves into the
+## lane of the two-way road it runs on to, so the two carriageways of a fork do not
+## share a lane where they meet.
+static func sliding_offset_polyline(
+		points: PackedVector3Array, offset: float, start_offset: float, end_offset: float,
+		slide: float = LANE_SLIDE) -> PackedVector3Array:
+	var total := xz_length(points)
+	var run := minf(slide, total * 0.5)
+	if points.size() < 2 or run < 0.5 \
+			or (is_equal_approx(start_offset, offset) and is_equal_approx(end_offset, offset)):
+		return offset_polyline(points, offset)
+	var dense := PackedVector3Array()
+	var offsets := PackedFloat32Array()
+	var along := 0.0
+	for i: int in range(points.size() - 1):
+		var a := points[i]
+		var b := points[i + 1]
+		var seg := _xz(a, b)
+		if i == 0:
+			dense.append(a)
+			offsets.append(_slid_offset(0.0, total, run, offset, start_offset, end_offset))
+		# Cut every segment at the ends of both slides, and every SLIDE_STEP inside them.
+		var cuts: Array[float] = []
+		for edge: float in [0.0, run, total - run, total]:
+			if edge > along + 0.001 and edge < along + seg - 0.001:
+				cuts.append(edge - along)
+		var steps := ceili(seg / SLIDE_STEP)
+		for k: int in range(1, steps):
+			var at := seg * k / steps
+			var s := along + at
+			if s < run or s > total - run:
+				cuts.append(at)
+		cuts.sort()
+		cuts.append(seg)
+		var last := -1.0
+		for at: float in cuts:
+			if at - last < 0.001:
+				continue
+			last = at
+			dense.append(a.lerp(b, at / seg) if seg > 0.0001 else b)
+			offsets.append(_slid_offset(along + at, total, run, offset, start_offset, end_offset))
+		along += seg
+	return _shift(dense, offsets)
+
+
+static func _slid_offset(s: float, total: float, run: float, offset: float, start_offset: float, end_offset: float) -> float:
+	if s < run:
+		return lerpf(start_offset, offset, smoothstep(0.0, run, s))
+	if s > total - run:
+		return lerpf(end_offset, offset, smoothstep(0.0, run, total - s))
+	return offset
+
+
+## The polyline with every point shifted its own distance to the driver's right.
+static func _shift(points: PackedVector3Array, offsets: PackedFloat32Array) -> PackedVector3Array:
+	var n := points.size()
 	var dirs: Array[Vector3] = []
 	for i: int in range(n - 1):
 		var d := points[i + 1] - points[i]
@@ -83,13 +151,13 @@ static func offset_polyline(points: PackedVector3Array, offset: float) -> Packed
 		var miter := r_prev + r_next
 		var shift: Vector3
 		if miter.length_squared() < 0.0001:
-			shift = r_next * offset
+			shift = r_next * offsets[i]
 		else:
 			miter = miter.normalized()
 			# Shift along the miter by offset / cos(half angle), capped so a
 			# hairpin can't throw the lane metres off the road.
 			var scale := 1.0 / maxf(miter.dot(r_next), 0.5)
-			shift = miter * offset * scale
+			shift = miter * offsets[i] * scale
 		out[i] = points[i] + shift
 	return out
 
