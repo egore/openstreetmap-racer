@@ -481,7 +481,7 @@ text = "ESC  RETURN TO THE ROAD"
 custom_minimum_size = Vector2(340, 0)
 layout_mode = 2
 size_flags_horizontal = 3
-theme_override_constants/separation = 6
+theme_override_constants/separation = 4
 
 [node name="SettingsTitle" type="Label" parent="PauseMenu/CenterContainer/Panel/Margin/Columns/Settings"]
 layout_mode = 2
@@ -490,39 +490,45 @@ theme_override_font_sizes/font_size = 26
 text = "YOUR DRIVE"
 
 [node name="DayNightToggle" type="CheckButton" parent="PauseMenu/CenterContainer/Panel/Margin/Columns/Settings" unique_id=300100008]
-custom_minimum_size = Vector2(0, 38)
+custom_minimum_size = Vector2(0, 34)
 layout_mode = 2
 button_pressed = true
 text = "Daytime"
 
 [node name="WetWeatherToggle" type="CheckButton" parent="PauseMenu/CenterContainer/Panel/Margin/Columns/Settings" unique_id=300100010]
-custom_minimum_size = Vector2(0, 38)
+custom_minimum_size = Vector2(0, 34)
 layout_mode = 2
 text = "Wet roads"
 
 [node name="SpeedBlurToggle" type="CheckButton" parent="PauseMenu/CenterContainer/Panel/Margin/Columns/Settings" unique_id=300100014]
-custom_minimum_size = Vector2(0, 38)
+custom_minimum_size = Vector2(0, 34)
 layout_mode = 2
 text = "Motion blur"
 
 [node name="GrassToggle" type="CheckButton" parent="PauseMenu/CenterContainer/Panel/Margin/Columns/Settings" unique_id=300100017]
-custom_minimum_size = Vector2(0, 38)
+custom_minimum_size = Vector2(0, 34)
 layout_mode = 2
 button_pressed = true
 text = "Grass detail"
 
 [node name="DrivingAssistsToggle" type="CheckButton" parent="PauseMenu/CenterContainer/Panel/Margin/Columns/Settings" unique_id=300100015]
-custom_minimum_size = Vector2(0, 38)
+custom_minimum_size = Vector2(0, 34)
 layout_mode = 2
 text = "Driving assists"
 
 [node name="UnitsToggle" type="CheckButton" parent="PauseMenu/CenterContainer/Panel/Margin/Columns/Settings"]
-custom_minimum_size = Vector2(0, 38)
+custom_minimum_size = Vector2(0, 34)
 layout_mode = 2
 text = "US units (mph)"
 
+[node name="SoundToggle" type="CheckButton" parent="PauseMenu/CenterContainer/Panel/Margin/Columns/Settings"]
+custom_minimum_size = Vector2(0, 34)
+layout_mode = 2
+button_pressed = true
+text = "Sound"
+
 [node name="MusicToggle" type="CheckButton" parent="PauseMenu/CenterContainer/Panel/Margin/Columns/Settings"]
-custom_minimum_size = Vector2(0, 38)
+custom_minimum_size = Vector2(0, 34)
 layout_mode = 2
 button_pressed = true
 text = "Background music"

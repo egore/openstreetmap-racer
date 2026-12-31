@@ -47,6 +47,7 @@ func _ready() -> void:
 	map_list.item_selected.connect(_on_map_selected)
 	options_button.pressed.connect(_open_options_panel)
 	options_panel.music_toggled.connect(_on_music_toggled)
+	GameOptions.apply_sound()
 	if not GameOptions.get_option(GameOptions.MUSIC):
 		$Music.stop()
 	kudos_attack_button.grab_focus.call_deferred()

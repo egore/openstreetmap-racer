@@ -11,6 +11,7 @@ const GameOptions := preload("res://scripts/game_options.gd")
 
 ## Toggle node -> the GameOptions key it shows.
 const OPTION_TOGGLES := {
+	"SoundToggle": GameOptions.SOUND,
 	"MusicToggle": GameOptions.MUSIC,
 	"DayNightToggle": GameOptions.DAYTIME,
 	"WetWeatherToggle": GameOptions.WET_ROADS,

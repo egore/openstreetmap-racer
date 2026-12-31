@@ -7,6 +7,7 @@ extends RefCounted
 ## Both menus read and write the same values, and a drive starts from them, so
 ## a choice made on either side is what the next drive begins with.
 
+const SOUND := "sound"
 const MUSIC := "music"
 const DAYTIME := "daytime"
 const WET_ROADS := "wet_roads"
@@ -16,6 +17,7 @@ const DEBUG_LABELS := "debug_labels"
 const FRAME_TRACER := "frame_tracer"
 
 const DEFAULTS := {
+	SOUND: true,
 	MUSIC: true,
 	DAYTIME: true,
 	WET_ROADS: false,
@@ -47,6 +49,16 @@ static func set_option(key: String, value: bool) -> void:
 		push_warning("GameOptions: cannot write %s" % settings_path)
 		return
 	file.store_string(JSON.stringify(settings))
+	file.close()
+	if key == SOUND:
+		apply_sound()
+
+
+## Silence or restore every sound at once. All players are on the Master bus,
+## so muting it also covers the engine, tyres, impacts and the music, and
+## leaves their own mute and music logic untouched.
+static func apply_sound() -> void:
+	AudioServer.set_bus_mute(AudioServer.get_bus_index(&"Master"), not get_option(SOUND))
 
 
 static func _read_settings() -> Dictionary:

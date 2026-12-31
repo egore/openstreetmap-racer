@@ -187,6 +187,8 @@ func _ready() -> void:
 	# block below starts the world from the saved value, then reflects the
 	# resulting state back in the toggle.
 
+	GameOptions.apply_sound()
+
 	# Music: starts with the drive (see _on_world_ready), unless switched off.
 	music_toggle.toggled.connect(_on_music_toggled)
 

@@ -37,6 +37,7 @@ func _remove_scratch() -> void:
 
 
 func test_defaults_without_a_settings_file() -> void:
+	assert_bool(GameOptions.get_option(GameOptions.SOUND)).override_failure_message("sound is on by default").is_true()
 	assert_bool(GameOptions.get_option(GameOptions.MUSIC)).override_failure_message("music is on by default").is_true()
 	assert_bool(GameOptions.get_option(GameOptions.DAYTIME)).is_true()
 	assert_bool(GameOptions.get_option(GameOptions.WET_ROADS)).is_false()
@@ -58,6 +59,14 @@ func test_a_choice_is_remembered_and_keeps_the_units() -> void:
 	Units.set_units(Units.METRIC)
 	assert_bool(GameOptions.get_option(GameOptions.GRASS)).override_failure_message("options survive a units write").is_false()
 	assert_bool(GameOptions.get_option(GameOptions.MUSIC)).is_false()
+
+
+func test_sound_option_mutes_the_master_bus() -> void:
+	var master := AudioServer.get_bus_index(&"Master")
+	GameOptions.set_option(GameOptions.SOUND, false)
+	assert_bool(AudioServer.is_bus_mute(master)).override_failure_message("sound off mutes everything").is_true()
+	GameOptions.set_option(GameOptions.SOUND, true)
+	assert_bool(AudioServer.is_bus_mute(master)).is_false()
 
 
 func test_unknown_keys_and_junk_are_ignored() -> void:

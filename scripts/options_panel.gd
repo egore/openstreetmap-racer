@@ -13,6 +13,7 @@ signal music_toggled(enabled: bool)
 
 ## [GameOptions key, text when on, text when off], in the order of the pause menu.
 const OPTIONS := [
+	[GameOptions.SOUND, "Sound", "Sound"],
 	[GameOptions.MUSIC, "Background music", "Background music"],
 	[GameOptions.DAYTIME, "Daytime", "Nighttime"],
 	[GameOptions.WET_ROADS, "Wet roads", "Wet roads"],
