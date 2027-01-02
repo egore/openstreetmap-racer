@@ -28,6 +28,8 @@ func after() -> void:
 	if FileAccess.file_exists(_tmp_osm):
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(_tmp_osm))
 	_rm_tree(_tmp_dir)
+	_rm_tree("user://_test_location/tiles")
+	_rm_tree("user://_test_location")
 
 
 func _rm_tree(path: String) -> void:
@@ -108,10 +110,12 @@ func test_in_memory_missing_tile_returns_empty() -> void:
 
 ## Hand-bake a tiny cache: one tile file with a self-contained spanning way and
 ## a manifest that only lists that tile. Mirrors bake_osm_tiles.py output.
-func _bake_fixture() -> void:
-	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(_tmp_dir))
+func _bake_fixture(dir: String = "") -> void:
+	if dir.is_empty():
+		dir = _tmp_dir
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(dir))
 	# Tile 0_0 holds a way whose two nodes both sit inside this tile.
-	_write("%s/0_0.osm" % _tmp_dir, """<?xml version="1.0" encoding="UTF-8"?>
+	_write("%s/0_0.osm" % dir, """<?xml version="1.0" encoding="UTF-8"?>
 <osm version="0.6" generator="test">
   <bounds minlat="49.00" minlon="8.00" maxlat="49.02" maxlon="8.02"/>
   <node id="1" lat="49.010" lon="8.010"/>
@@ -123,7 +127,7 @@ func _bake_fixture() -> void:
   </way>
 </osm>
 """)
-	_write("%s/manifest.json" % _tmp_dir, JSON.stringify({
+	_write("%s/manifest.json" % dir, JSON.stringify({
 		"version": 1,
 		"tile_size": 250.0,
 		"center_lat": 49.01,
@@ -141,6 +145,26 @@ func test_disk_source_adopts_manifest_tile_size_and_center() -> void:
 	assert_float(src.get_tile_size()).override_failure_message("tile_size from manifest").is_equal_approx(250.0, 1e-6)
 	assert_float(src.get_center_lat()).override_failure_message("center_lat from manifest").is_equal_approx(49.01, 1e-6)
 	assert_float(src.get_center_lon()).override_failure_message("center_lon from manifest").is_equal_approx(8.01, 1e-6)
+
+
+func test_disk_source_uses_the_heightmap_next_to_its_tiles_folder() -> void:
+	# An imported location keeps tiles/ and map.dem.* side by side.
+	var root := "user://_test_location"
+	_bake_fixture(root + "/tiles")
+	_write(root + "/map.dem.json", JSON.stringify({
+		"min_lon": 8.0, "min_lat": 49.0, "max_lon": 8.02, "max_lat": 49.02,
+		"width": 4, "height": 4, "min_elev": 100.0, "max_elev": 200.0,
+	}))
+	var img := Image.create(4, 4, false, Image.FORMAT_RF)
+	img.fill(Color(0.5, 0.5, 0.5))
+	img.save_png(root + "/map.dem.png")
+
+	var src := OSMTileSource.DiskTileSource.new(root + "/tiles")
+
+	assert_bool(src.get_height_provider() != null and src.get_height_provider().is_ready()) \
+		.override_failure_message("the location's own heightmap is loaded").is_true()
+	assert_float(src.get_height_provider().sample_latlon(49.01, 8.01)) \
+		.is_equal_approx(150.0, 0.5)
 
 
 func test_disk_source_has_tile_only_for_baked_tiles() -> void:

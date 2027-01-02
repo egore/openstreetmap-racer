@@ -20,6 +20,10 @@ selection you already made there can be pasted in: the page's address
 (https://www.openstreetmap.org/export#map=16/50.44068/7.66688), or the
 "minlon,minlat,maxlon,maxlat" box it prints.
 
+The Source menu switches from Overpass to a region file of Geofabrik (for
+instance europe/germany/rheinland-pfalz): Download fetches it once, and areas up
+to 100 km2 are then cut from it offline. That needs the osmium command line tool.
+
 The server only listens on 127.0.0.1. The map tiles, the place search and
 Leaflet itself are loaded by the browser from the internet.
 """
@@ -34,11 +38,16 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
+import urllib.request
 import webbrowser
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import import_location  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 LOCATIONS = ROOT / "locations"
@@ -51,6 +60,10 @@ KM_PER_DEG_LAT = 111.32
 # comfortable limit at ~10 km2.
 WARN_AREA_KM2 = 10.0
 MAX_AREA_KM2 = 25.0
+# Cut from a region file, the area is baked into streaming tiles instead.
+MAX_REGION_AREA_KM2 = import_location.TILED_MAX_KM2
+GEOFABRIK_INDEX = "https://download.geofabrik.de/index-v1-nogeom.json"
+INDEX_MAX_AGE_SECONDS = 7 * 24 * 3600
 NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 NUMBER = r"[-+]?\d+(?:\.\d+)?"
 FOUR_NUMBERS = re.compile(r"^\s*({n})\s*[,;\s]\s*({n})\s*[,;\s]\s*({n})\s*[,;\s]\s*({n})\s*$".format(n=NUMBER))
@@ -127,7 +140,7 @@ def existing_locations(locations_dir: Path = LOCATIONS) -> list[dict]:
     if not locations_dir.is_dir():
         return found
     for folder in sorted(p for p in locations_dir.iterdir() if p.is_dir() and not p.name.startswith(".")):
-        if not (folder / "map.osm").is_file():
+        if not ((folder / "map.osm").is_file() or (folder / "tiles" / "manifest.json").is_file()):
             continue
         bounds = None
         try:
@@ -139,8 +152,84 @@ def existing_locations(locations_dir: Path = LOCATIONS) -> list[dict]:
     return found
 
 
-def check_import(payload: object, locations_dir: Path = LOCATIONS) -> tuple[str, tuple[float, float, float, float]]:
-    """The (name, bounds) of an import request, or ValueError saying what is wrong."""
+def region_file(region: str, locations_dir: Path = LOCATIONS) -> Path:
+    return locations_dir / ".cache" / "regions" / import_location.region_file(region).name
+
+
+def header_bounds(file: Path) -> tuple[float, float, float, float] | None:
+    """What the region file declares it covers; ValueError when that cannot be read."""
+    try:
+        return import_location.pbf_bounds(file)
+    except (SystemExit, subprocess.SubprocessError) as exc:
+        raise ValueError(str(getattr(exc, "code", None) or exc)) from None
+
+
+def cached_regions(locations_dir: Path = LOCATIONS) -> list[dict]:
+    """The region files downloaded so far, with the area each one covers."""
+    regions_dir = locations_dir / ".cache" / "regions"
+    found = []
+    if not regions_dir.is_dir():
+        return found
+    for file in sorted(regions_dir.glob("*-latest.osm.pbf")):
+        try:
+            bounds = header_bounds(file)
+        except ValueError:
+            bounds = None
+        found.append({
+            "region": file.name[: -len("-latest.osm.pbf")].replace("__", "/"),
+            "size": file.stat().st_size,
+            "downloaded": time.strftime("%Y-%m-%d", time.localtime(file.stat().st_mtime)),
+            "bounds": list(bounds) if bounds else None,
+        })
+    return found
+
+
+def geofabrik_regions(cache: Path = CACHE / "geofabrik-index.json") -> list[dict]:
+    """Every region Geofabrik offers as {"id": path, "name": label}. The index is
+    fetched at most once a week; a stale copy serves when Geofabrik cannot be
+    reached."""
+    text = None
+    if cache.is_file() and time.time() - cache.stat().st_mtime < INDEX_MAX_AGE_SECONDS:
+        text = cache.read_text()
+    else:
+        try:
+            request = urllib.request.Request(GEOFABRIK_INDEX, headers=import_location.USER_AGENT)
+            with urllib.request.urlopen(request, timeout=30) as response:
+                text = response.read().decode()
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            cache.write_text(text)
+        except OSError:
+            text = cache.read_text() if cache.is_file() else None
+    regions = []
+    try:
+        features = json.loads(text or "{}").get("features", [])
+    except ValueError:
+        features = []
+    for feature in features:
+        properties = feature.get("properties", {})
+        url = (properties.get("urls") or {}).get("pbf")
+        if not url:
+            continue
+        try:
+            regions.append({"id": import_location.region_path(url), "name": properties.get("name", "")})
+        except ValueError:
+            continue
+    return sorted(regions, key=lambda r: r["id"])
+
+
+def check_region(text: object, locations_dir: Path = LOCATIONS) -> str:
+    """The Geofabrik path of a region that has been downloaded, or ValueError."""
+    if not isinstance(text, str):
+        raise ValueError("the region must be text")
+    region = import_location.region_path(text)
+    if not region_file(region, locations_dir).is_file():
+        raise ValueError(f"'{region}' has not been downloaded yet")
+    return region
+
+
+def check_import(payload: object, locations_dir: Path = LOCATIONS) -> tuple[str, tuple[float, float, float, float], str | None]:
+    """The (name, bounds, region) of an import request, or ValueError saying
+    what is wrong. The region is None for an import from Overpass."""
     if not isinstance(payload, dict):
         raise ValueError("expected a JSON object")
     name = payload.get("name")
@@ -148,20 +237,31 @@ def check_import(payload: object, locations_dir: Path = LOCATIONS) -> tuple[str,
         raise ValueError("the name may only hold a-z, 0-9, - and _ and must start with a letter or digit")
     bounds = check_bounds(payload.get("bounds"))
     area = area_km2(bounds)
-    if area > MAX_AREA_KM2:
-        raise ValueError(f"the area is {area:.1f} km2; at most {MAX_AREA_KM2:.0f} km2 can be imported")
-    if (locations_dir / name / "map.osm").exists():
+    region = None
+    limit = MAX_AREA_KM2
+    if payload.get("region"):
+        region = check_region(payload["region"], locations_dir)
+        limit = MAX_REGION_AREA_KM2
+    if area > limit:
+        raise ValueError(f"the area is {area:.1f} km2; at most {limit:.0f} km2 can be imported")
+    if region is not None:
+        covered = header_bounds(region_file(region, locations_dir))
+        if covered and not (covered[0] <= bounds[0] and covered[1] <= bounds[1]
+                            and bounds[2] <= covered[2] and bounds[3] <= covered[3]):
+            raise ValueError(f"the area is not inside the region, which covers "
+                             f"{covered[0]},{covered[1]},{covered[2]},{covered[3]}")
+    if (locations_dir / name / "map.osm").exists() or (locations_dir / name / "tiles").exists():
         raise ValueError(f"a location called '{name}' exists already; pick another name")
-    return name, bounds
+    return name, bounds, region
 
 
 class ImportJob:
     """One run of import_location.py, its output collected line by line."""
 
-    def __init__(self, name: str, bounds: tuple[float, float, float, float],
+    def __init__(self, name: str, kind: str = "import",
                  on_failure: Callable[[], None] | None = None) -> None:
         self.name = name
-        self.bounds = bounds
+        self.kind = kind
         self._on_failure = on_failure
         self.lines: list[str] = []
         self.returncode: int | None = None
@@ -193,6 +293,7 @@ class ImportJob:
         with self._lock:
             return {
                 "name": self.name,
+                "kind": self.kind,
                 "running": self.returncode is None,
                 "returncode": self.returncode,
                 "lines": self.lines[since:],
@@ -209,30 +310,48 @@ class Picker:
         self.job: ImportJob | None = None
         self._lock = threading.Lock()
 
-    def start_import(self, payload: object) -> ImportJob:
-        name, bounds = check_import(payload, self.locations_dir)
+    def _start(self, job: ImportJob, arguments: list[str],
+               before: Callable[[], None] | None = None) -> ImportJob:
         with self._lock:
             if self.job is not None and self.job.running:
-                raise ValueError(f"'{self.job.name}' is still being imported")
-            # The importer caches by name only. A leftover of an earlier,
-            # failed attempt would silently bring back that attempt's area.
-            (self.locations_dir / ".cache" / f"{name}.osm").unlink(missing_ok=True)
-            folder = self.locations_dir / name
-            # Leave no half-imported folder behind, but never remove one that
-            # was already there.
-            job = ImportJob(name, bounds, None if folder.exists() else (
-                lambda: shutil.rmtree(folder, ignore_errors=True)))
-            job.start([
-                sys.executable, "-u", str(self.importer), name,
-                "--bbox", *[repr(b) for b in bounds],
-            ])
+                raise ValueError(f"'{self.job.name}' is still being {self.job.kind}ed")
+            if before is not None:
+                before()
+            job.start([sys.executable, "-u", str(self.importer), *arguments])
             self.job = job
             return job
+
+    def start_import(self, payload: object) -> ImportJob:
+        name, bounds, region = check_import(payload, self.locations_dir)
+        folder = self.locations_dir / name
+        # Leave no half-imported folder behind, but never remove one that was
+        # already there.
+        job = ImportJob(name, "import", None if folder.exists() else (
+            lambda: shutil.rmtree(folder, ignore_errors=True)))
+        source = ["--region", region] if region else []
+        # The importer caches Overpass answers by name only. A leftover of an
+        # earlier, failed attempt would silently bring back that attempt's area.
+        forget = lambda: (self.locations_dir / ".cache" / f"{name}.osm").unlink(missing_ok=True)  # noqa: E731
+        return self._start(job, [name, *source, "--bbox", *[repr(b) for b in bounds]], forget)
+
+    def start_download(self, payload: object) -> ImportJob:
+        if not isinstance(payload, dict) or not isinstance(payload.get("region"), str):
+            raise ValueError("expected {\"region\": ...}")
+        region = import_location.region_path(payload["region"])
+        refresh = ["--refresh"] if payload.get("refresh") else []
+        return self._start(ImportJob(region, "download"),
+                           ["--region", region, "--download-only", *refresh])
 
     def state(self) -> dict:
         return {
             "locations": existing_locations(self.locations_dir),
-            "limits": {"warn_km2": WARN_AREA_KM2, "max_km2": MAX_AREA_KM2},
+            "regions": cached_regions(self.locations_dir),
+            "osmium": shutil.which("osmium") is not None,
+            "limits": {
+                "warn_km2": WARN_AREA_KM2, "max_km2": MAX_AREA_KM2,
+                "tiles_km2": import_location.SINGLE_FILE_MAX_KM2,
+                "region_max_km2": MAX_REGION_AREA_KM2,
+            },
             "job": self.job.snapshot(0) if self.job else None,
         }
 
@@ -275,6 +394,8 @@ def make_handler(picker: Picker, port_holder: list[int]) -> type[BaseHTTPRequest
                 return self._send(200, PAGE.read_bytes(), "text/html; charset=utf-8")
             if parts.path == "/api/state":
                 return self._json(200, picker.state())
+            if parts.path == "/api/regions":
+                return self._json(200, geofabrik_regions())
             if parts.path == "/api/job":
                 job = picker.job
                 if job is None:
@@ -295,6 +416,8 @@ def make_handler(picker: Picker, port_holder: list[int]) -> type[BaseHTTPRequest
                     return self._json(200, parse_view(text))
                 if self.path == "/api/import":
                     return self._json(200, picker.start_import(payload).snapshot(0))
+                if self.path == "/api/download":
+                    return self._json(200, picker.start_download(payload).snapshot(0))
             except ValueError as exc:
                 return self._json(400, {"error": str(exc)})
             self._json(404, {"error": "not found"})

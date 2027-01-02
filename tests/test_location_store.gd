@@ -23,6 +23,9 @@ func before_test() -> void:
 	for location: String in ["zeeland", "bonn"]:
 		DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path("%s/%s" % [ROOT, location]))
 		_write("%s/%s/map.osm" % [ROOT, location], "<osm version=\"0.6\"/>")
+	# An area too large to load whole is baked into tiles instead of a map.osm.
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(ROOT + "/eifel/tiles"))
+	_write(ROOT + "/eifel/tiles/manifest.json", "{}")
 	# A folder without a map is not a location (e.g. an interrupted import).
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(ROOT + "/empty"))
 
@@ -55,7 +58,7 @@ func _remove_tree(path: String) -> void:
 
 func test_lists_the_sample_and_every_imported_location() -> void:
 	var names := LocationStoreScript.available()
-	assert_array(names).contains_exactly([LocationStoreScript.DEFAULT, "bonn", "zeeland"])
+	assert_array(names).contains_exactly([LocationStoreScript.DEFAULT, "bonn", "eifel", "zeeland"])
 
 
 func test_defaults_to_the_sample_map() -> void:
@@ -76,6 +79,16 @@ func test_a_removed_location_falls_back_to_the_sample() -> void:
 	assert_str(LocationStoreScript.selected()) \
 		.override_failure_message("a location without map.osm is not driven") \
 		.is_equal(LocationStoreScript.DEFAULT)
+
+
+func test_a_location_baked_into_tiles_can_be_chosen() -> void:
+	LocationStoreScript.select("eifel")
+	LocationStoreScript.reset()
+	assert_str(LocationStoreScript.selected()) \
+		.override_failure_message("a tiles/ cache is a location without a map.osm") \
+		.is_equal("eifel")
+	# The tile manager finds tiles/ and the heightmap from this path's folder.
+	assert_str(LocationStoreScript.osm_path().get_base_dir()).is_equal(ROOT + "/eifel")
 
 
 func test_an_osm_file_uses_the_heightmap_next_to_it() -> void:

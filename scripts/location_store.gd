@@ -1,7 +1,8 @@
 extends RefCounted
 
 ## Which map the game drives: DEFAULT (the sample in data/map.osm) or a folder
-## under res://locations/ written by tools/import_location.py. The choice is
+## under res://locations/ written by tools/import_location.py: a map.osm, or a
+## baked tiles/ cache (manifest.json) for areas too large to load whole. The choice is
 ## persisted in `settings_path` and read lazily on first use.
 
 const DEFAULT := "default"
@@ -25,7 +26,7 @@ static func selected() -> String:
 			var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(settings_path))
 			if parsed is Dictionary and (parsed as Dictionary).get("location") is String:
 				_selected = parsed["location"]
-		if _selected != DEFAULT and not FileAccess.file_exists(_osm_path_of(_selected)):
+		if _selected != DEFAULT and not _is_location(_selected):
 			_selected = DEFAULT
 	return _selected
 
@@ -46,12 +47,14 @@ static func reset() -> void:
 
 
 ## The .osm file of the chosen location. Its heightmap, when it has one, sits
-## next to it (see OSMParser.dem_paths_for).
+## next to it (see OSMParser.dem_paths_for). A location baked into tiles has no
+## such file, but the path still names the folder its tiles/ and heightmap are in.
 static func osm_path() -> String:
 	return _osm_path_of(selected())
 
 
-## DEFAULT followed by every location folder that has a map.osm, sorted by name.
+## DEFAULT followed by every location folder that has a map.osm or baked tiles,
+## sorted by name.
 static func available() -> Array[String]:
 	var names: Array[String] = [DEFAULT]
 	var dir := DirAccess.open(locations_dir)
@@ -60,9 +63,14 @@ static func available() -> Array[String]:
 	var folders := dir.get_directories()
 	folders.sort()
 	for entry: String in folders:
-		if FileAccess.file_exists(_osm_path_of(entry)):
+		if _is_location(entry):
 			names.append(entry)
 	return names
+
+
+static func _is_location(location: String) -> bool:
+	return FileAccess.file_exists(_osm_path_of(location)) \
+		or FileAccess.file_exists("%s/%s/tiles/manifest.json" % [locations_dir, location])
 
 
 static func _osm_path_of(location: String) -> String:

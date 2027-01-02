@@ -91,7 +91,7 @@ On top of the world renderer sits a thin, testable "make it a game" layer:
 
 32. **Car Selector & Vehicle Specs** (`scripts/car_selector.gd`, `vehicle_catalog.gd`, `vehicle_spec.gd`, `data/vehicles/`) — **CHOOSE CAR** lists the cars of `data/vehicles/catalog.json` with a spec-sheet summary and a 3D preview that can be orbited (drag) and zoomed (wheel). A catalog entry names the car's model, how it is scaled and placed, where its wheels sit and an optional spec file; `VehicleSpec` maps a spec's real-world data (curb weight, power, top speed, gear ratios, brakes, steering, grip, driver aids, paint) onto the arcade tune, leaving everything it doesn't define at the stock value. A **Driving aids** switch picks whether to drive with traction control, ABS and stability control (on by default; the cars' real counterparts had none), which the pause menu can still flip for a drive. The choice is kept in `user://vehicle_selection.json`; only the main scene's car follows it (`use_selected_vehicle`), so test rigs keep the car they build. Choose the stock car, the Japanese Sports Car or the American Muscle Car; see *Adding a Car*.
 
-33. **Map Chooser & Locations** (`scripts/location_store.gd`, `tools/import_location.py`, `locations/`) — **MAP** lists the sample map (`data/map.osm`) and every folder under `locations/` with a `map.osm`, as written by `tools/import_location.py` (see *Getting Map Data → C*). The choice is kept in `user://location_selection.json` and falls back to the sample map when the location is gone. An imported location replaces the sample map entirely, including its terrain, so the sample's baked tile cache is not used for it.
+33. **Map Chooser & Locations** (`scripts/location_store.gd`, `tools/import_location.py`, `locations/`) — **MAP** lists the sample map (`data/map.osm`) and every folder under `locations/` with a `map.osm` or a baked `tiles/` cache, as written by `tools/import_location.py` (see *Getting Map Data → C*). The choice is kept in `user://location_selection.json` and falls back to the sample map when the location is gone. An imported location replaces the sample map entirely, including its terrain, so the sample's baked tile cache is not used for it.
 
 34. **Highscores & Replays** (`scripts/replay/`, `scripts/run_session.gd`, `scripts/profile_store.gd`) — Records are kept **per map and per mode**: the Kudos Attack score and the Checkpoint Sprint time of each map are separate (`RunSession.record_key(mode, course, location)`, e.g. `kudos_attack@<map>`), and the title screen shows the ones of the chosen map under each mode. The sample map keeps the keys records had before maps were told apart, and a sprint time saved under a course's old key moves to the map's key the next time that course is driven. Every timed run is **recorded** from GO to the end and can be watched again from the results card: **Watch replay** plays the run just driven, and **Watch best run** (shown when this run was not the best) the saved best one. The best run of each record is kept in `user://replays/` (`ReplayStore`), a new best replacing the old.
     - **What is recorded.** `ReplayRecorder` samples 30 times a second of game time: the car's pose, each wheel hub's pose relative to the body and the steering angle, and **the traffic around it** (every drawn car within 250 m: its pool slot, its look, pose and brake lights). Traffic is recorded as what was drawn, not as how it drives, so playing it back simulates nothing. `ReplayData` packs the samples into one byte buffer (about 18 bytes per car per sample) and compresses it with zstd on saving: a 100 s sprint through busy traffic (about 48 cars in range on average) was 2.9 MB raw and 1.6 MB saved, and sampling it costs about 0.4 ms per sample with all 55 cars. Cars outside 250 m are left out, which keeps the 16-bit relative coordinates exact to a centimetre.
@@ -181,8 +181,10 @@ To select the area on a map instead of typing coordinates, run
 `uv run tools/pick_location.py`. It opens a page in the browser where you
 shift-drag the area (or paste the `openstreetmap.org/export` link or its
 `minlon,minlat,maxlon,maxlat` box), name it and press **Import**. It runs the
-importer described below and shows its progress; areas above 25 km² are
-refused. Already imported locations are outlined on the map.
+importer described below and shows its progress; Overpass areas above 25 km²
+are refused. Already imported locations are outlined on the map. Its **Source**
+menu also offers the region files you have downloaded, see *Cutting an area out
+of a region* below.
 
 `tools/import_location.py` does the whole job for a place you want to drive:
 it fetches the OSM extract from the Overpass API (the same data as the export
@@ -206,6 +208,33 @@ kept side by side; `--activate` additionally copies the files over `data/map.*`.
 locations are not committed (`locations/` is gitignored apart from its README);
 their data stays under the ODbL ("© OpenStreetMap contributors") and the
 Copernicus DEM's attribution terms.
+
+**Cutting an area out of a region**
+
+A whole region such as Rheinland-Pfalz (~20,000 km²) is far more than the game
+can hold, but you can download the region file once and cut any area out of it:
+offline, without Overpass's rate limits, and up to 100 km² instead of ~25.
+This needs the `osmium` command line tool (`brew install osmium-tool`).
+
+```sh
+uv run tools/import_location.py --region europe/germany/rheinland-pfalz --download-only
+uv run tools/import_location.py eifel --region europe/germany/rheinland-pfalz \
+    --bbox 6.85 50.33 7.05 50.42
+```
+
+`--region` takes a path from [download.geofabrik.de](https://download.geofabrik.de/)
+or the link of its `.osm.pbf` (`…/europe/germany/rheinland-pfalz-latest.osm.pbf`);
+the file is kept in `locations/.cache/regions/` and `--refresh` fetches it again.
+`--pbf FILE` cuts from a file you already have. In the picker, type or pick the
+region next to **Download**, then choose it as the **Source** and mark the area.
+
+Up to 10 km² the area becomes a `map.osm` as before. Above that it is baked into
+a streaming tile cache, `locations/<name>/tiles/` (`--tiles` forces it), which the
+game streams as you drive like the country-scale cache of B. Its terrain is the
+location's own `map.dem.*`, baked at one pixel per ~10 m. Expect about a minute
+and 2–4 GB of memory per 30 km² of dense city (far less in the country), and
+~15 MB of tiles per km². A tile location is not validated, as
+`tools/validate_map.py` reads a single `map.osm`.
 
 ### Terrain Elevation (optional)
 

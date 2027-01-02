@@ -46,6 +46,16 @@
     <button id="pasteGo">Use</button>
   </div>
 
+  <h2>Source</h2>
+  <select id="source" style="width:100%"></select>
+  <p id="sourceHelp"><small></small></p>
+  <div class="row">
+    <input id="regionInput" type="text" list="regionList" placeholder="Region to download, e.g. europe/germany/saarland, or its link">
+    <button id="download">Download</button>
+  </div>
+  <datalist id="regionList"></datalist>
+  <label><small><input id="refresh" type="checkbox"> download again if present</small></label>
+
   <h2>Area</h2>
   <button id="draw">Draw area</button>
   <button id="view">Use current view</button>
@@ -74,7 +84,10 @@ L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
   attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
 }).addTo(map);
 
-let limits = {warn_km2: 10, max_km2: 25};
+let limits = {warn_km2: 10, max_km2: 25, tiles_km2: 10, region_max_km2: 100};
+let regions = [];               // downloaded region files
+let hasOsmium = true;
+let regionOutline = null;
 let bounds = null;              // [minlon, minlat, maxlon, maxlat]
 let rectangle = null;
 let drawMode = false;
@@ -99,6 +112,10 @@ function slug(text) {
   return text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64);
 }
 
+function maxArea() {
+  return $('source').value ? limits.region_max_km2 : limits.max_km2;
+}
+
 function setBounds(b, fit) {
   bounds = b.map(v => Math.round(v * 1e5) / 1e5);
   if (rectangle) rectangle.remove();
@@ -107,16 +124,20 @@ function setBounds(b, fit) {
   if (fit) map.fitBounds(rectangle.getBounds(), {maxZoom: 16, padding: [40, 40]});
   const area = areaKm2(bounds);
   $('selection').textContent = `${bounds.join(', ')} - ${area.toFixed(2)} km\u00b2`;
-  $('warning').textContent = area > limits.max_km2
-    ? `Too large: at most ${limits.max_km2} km\u00b2 can be imported.`
-    : area > limits.warn_km2
-      ? `Large: above ~${limits.warn_km2} km\u00b2 the game gets slow to load.` : '';
+  const fromRegion = !!$('source').value;
+  $('warning').textContent = area > maxArea()
+    ? `Too large: at most ${maxArea()} km\u00b2 can be imported` + (fromRegion ? '.' : ', or cut it from a region file.')
+    : fromRegion
+      ? (area > limits.tiles_km2
+          ? `Above ${limits.tiles_km2} km\u00b2 this is baked into streaming tiles: it takes longer, needs more memory and is not validated.` : '')
+      : area > limits.warn_km2
+        ? `Large: above ~${limits.warn_km2} km\u00b2 the game gets slow to load.` : '';
   refreshImport();
 }
 
 function refreshImport() {
   $('import').disabled = importing || !bounds || !$('name').value.trim()
-    || areaKm2(bounds) > limits.max_km2;
+    || areaKm2(bounds) > maxArea();
 }
 
 function suggestName(text) {
@@ -184,6 +205,60 @@ async function search() {
 $('searchGo').onclick = search;
 $('search').onkeydown = e => { if (e.key === 'Enter') search(); };
 
+function showRegions() {
+  const select = $('source');
+  const keep = select.value;
+  select.innerHTML = '';
+  select.add(new Option(`Online (Overpass, up to ${limits.max_km2} km\u00b2)`, ''));
+  for (const r of regions) {
+    select.add(new Option(`${r.region} (${(r.size / 1e6).toFixed(0)} MB, ${r.downloaded}, up to ${limits.region_max_km2} km\u00b2)`, r.region));
+  }
+  select.value = regions.some(r => r.region === keep) ? keep : '';
+  sourceChanged(false);
+}
+
+function sourceChanged(fit) {
+  const region = regions.find(r => r.region === $('source').value);
+  if (regionOutline) { regionOutline.remove(); regionOutline = null; }
+  $('sourceHelp').firstChild.textContent = !region
+    ? 'Download a region file once to pick areas from it offline, and bigger than Overpass allows.'
+    : !hasOsmium ? 'Cutting an area from a region file needs osmium: brew install osmium-tool' : '';
+  if (region && region.bounds) {
+    const b = region.bounds;
+    regionOutline = L.rectangle([[b[1], b[0]], [b[3], b[2]]],
+      {color: '#2563eb', weight: 2, fill: false, dashArray: '6', interactive: false}).addTo(map);
+    if (fit) map.fitBounds(regionOutline.getBounds());
+  }
+  if (bounds) setBounds(bounds, false); else refreshImport();
+}
+$('source').onchange = () => sourceChanged(true);
+
+async function loadRegionIndex() {
+  try {
+    const list = await api('/api/regions');
+    $('regionList').innerHTML = '';
+    for (const r of list) {
+      const option = document.createElement('option');
+      option.value = r.id;
+      option.label = r.name;
+      $('regionList').appendChild(option);
+    }
+  } catch (e) { /* the box still takes a typed path or link */ }
+}
+
+$('download').onclick = async () => {
+  $('error').textContent = '';
+  $('result').textContent = '';
+  try {
+    const job = await api('/api/download', {region: $('regionInput').value, refresh: $('refresh').checked});
+    $('log').hidden = false;
+    $('log').textContent = '';
+    importing = true;
+    refreshImport();
+    follow(job.name, 0);
+  } catch (e) { $('error').textContent = e.message; }
+};
+
 function showLocations(list) {
   existing.clearLayers();
   $('locations').innerHTML = list.length ? '' : '<small>none yet</small>';
@@ -203,7 +278,8 @@ $('import').onclick = async () => {
   $('error').textContent = '';
   $('result').textContent = '';
   try {
-    const job = await api('/api/import', {name: $('name').value.trim(), bounds});
+    const job = await api('/api/import', {
+      name: $('name').value.trim(), bounds, region: $('source').value || null});
     $('log').hidden = false;
     $('log').textContent = '';
     importing = true;
@@ -223,22 +299,34 @@ async function follow(name, since) {
   }
   if (job.running) { setTimeout(() => follow(name, job.next), 1000); return; }
   importing = false;
+  const download = job.kind === 'download';
   if (job.returncode === 0) {
-    $('result').textContent = `Imported "${name}". Choose it in the game's MAP menu.`;
-    $('name').value = '';
-    nameEdited = false;
+    $('result').textContent = download
+      ? `Downloaded "${name}". It is the source now: mark the area to cut from it.`
+      : `Imported "${name}". Choose it in the game's MAP menu.`;
+    if (!download) { $('name').value = ''; nameEdited = false; }
   } else {
-    $('error').textContent = 'The import failed, see the log.';
+    $('error').textContent = `The ${download ? 'download' : 'import'} failed, see the log.`;
   }
   const state = await api('/api/state');
   showLocations(state.locations);
+  regions = state.regions;
+  showRegions();
+  if (download && job.returncode === 0) {
+    $('source').value = name;
+    sourceChanged(true);
+  }
   refreshImport();
 }
 
 (async () => {
   const state = await api('/api/state');
   limits = state.limits;
+  regions = state.regions;
+  hasOsmium = state.osmium;
   showLocations(state.locations);
+  showRegions();
+  loadRegionIndex();
   if (state.job && state.job.running) {
     importing = true;
     $('log').hidden = false;

@@ -9,8 +9,15 @@ Or pick the area on a map in the browser:
 
     uv run tools/pick_location.py
 
-Contents: `map.osm`, `map.dem.png`, `map.dem.json` and `location.json`. The
-title screen's MAP menu lists every folder here that has a `map.osm`;
+To cut the area from a downloaded Geofabrik region (offline, up to 100 km2):
+
+    uv run tools/import_location.py --region europe/germany/rheinland-pfalz --download-only
+    uv run tools/import_location.py <name> --region europe/germany/rheinland-pfalz \
+        --bbox MINLON MINLAT MAXLON MAXLAT
+
+Contents: `map.osm` (or a `tiles/` cache for areas above 10 km2 cut from a
+region), `map.dem.png`, `map.dem.json` and `location.json`. The title screen's
+MAP menu lists every folder here that has a `map.osm` or `tiles/manifest.json`;
 `--activate` additionally copies the map files over `data/map.*`.
 
 Downloads are cached in `locations/.cache/` (Copernicus tiles are ~40 MB

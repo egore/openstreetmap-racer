@@ -453,9 +453,12 @@ class DiskTileSource extends OSMTileSource:
 		if not _load_manifest():
 			return
 		# One map-wide DEM for now (per-tile DEM is a deferred follow-up). Loaded
-		# from the manifest center so its projection matches the baked tiles.
+		# from the manifest center so its projection matches the baked tiles. An
+		# imported location keeps it next to its tiles/ folder (<location>/map.dem.*),
+		# like the one next to its map.osm; otherwise it is data/map.dem.*.
+		var dem := OSMParser.dem_paths_for(_dir.get_base_dir().path_join("map.osm"))
 		_height_provider = HeightProvider.new()
-		if not _height_provider.load_from_files(_center_lat, _center_lon):
+		if not _height_provider.load_from_files(_center_lat, _center_lon, dem[0], dem[1]):
 			_height_provider = null
 		_ready = true
 

@@ -107,9 +107,16 @@ def test_import_rejects_an_existing_location(tmp_path):
 
 
 def test_import_accepts_a_valid_request(tmp_path):
-    name, bounds = pick.check_import({"name": "koblenz", "bounds": BOX}, tmp_path)
+    name, bounds, region = pick.check_import({"name": "koblenz", "bounds": BOX}, tmp_path)
     assert name == "koblenz"
     assert bounds == tuple(BOX)
+    assert region is None
+
+
+def test_a_location_baked_into_tiles_exists_too(tmp_path):
+    (tmp_path / "eifel" / "tiles").mkdir(parents=True)
+    with pytest.raises(ValueError, match="exists already"):
+        pick.check_import({"name": "eifel", "bounds": BOX}, tmp_path)
 
 
 def test_existing_locations_read_bounds_from_the_heightmap_metadata(tmp_path):
@@ -119,10 +126,96 @@ def test_existing_locations_read_bounds_from_the_heightmap_metadata(tmp_path):
         {"min_lon": 1, "min_lat": 2, "max_lon": 3, "max_lat": 4}))
     (tmp_path / "b").mkdir()
     (tmp_path / "b" / "map.osm").write_text("<osm/>")
+    (tmp_path / "tiled" / "tiles").mkdir(parents=True)
+    (tmp_path / "tiled" / "tiles" / "manifest.json").write_text("{}")
     (tmp_path / "empty").mkdir()
     (tmp_path / ".cache").mkdir()
     assert pick.existing_locations(tmp_path) == [
-        {"name": "a", "bounds": [1, 2, 3, 4]}, {"name": "b", "bounds": None}]
+        {"name": "a", "bounds": [1, 2, 3, 4]}, {"name": "b", "bounds": None},
+        {"name": "tiled", "bounds": None}]
+
+
+# ─── Regions ─────────────────────────────────────────────────────────────────
+
+REGION = "europe/germany/rheinland-pfalz"
+REGION_BOX = [6.0, 48.9, 8.6, 50.95]        # what the region file declares
+EIFEL = [6.90, 50.33, 6.96, 50.37]          # ~19 km2, inside it
+
+
+def _download(tmp_path, region=REGION):
+    file = pick.region_file(region, tmp_path)
+    file.parent.mkdir(parents=True, exist_ok=True)
+    file.write_bytes(b"pbf")
+    return file
+
+
+@pytest.fixture
+def region_header(monkeypatch):
+    monkeypatch.setattr(pick, "header_bounds", lambda file: tuple(REGION_BOX))
+
+
+def test_a_region_must_be_downloaded_before_an_area_is_cut_from_it(tmp_path):
+    with pytest.raises(ValueError, match="not been downloaded"):
+        pick.check_import({"name": "eifel", "bounds": EIFEL, "region": REGION}, tmp_path)
+
+
+def test_a_region_may_be_given_as_its_url(tmp_path, region_header):
+    _download(tmp_path)
+    url = "https://download.geofabrik.de/europe/germany/rheinland-pfalz-latest.osm.pbf"
+    _, _, region = pick.check_import({"name": "eifel", "bounds": EIFEL, "region": url}, tmp_path)
+    assert region == REGION
+
+
+def test_a_region_allows_a_larger_area_than_overpass(tmp_path, region_header):
+    _download(tmp_path)
+    big = [6.5, 50.0, 6.6, 50.1]
+    assert 25 < pick.area_km2(big) < 100
+    pick.check_import({"name": "eifel", "bounds": big, "region": REGION}, tmp_path)
+    with pytest.raises(ValueError, match="km2"):
+        pick.check_import({"name": "eifel", "bounds": big}, tmp_path)
+
+
+def test_a_region_area_has_an_upper_limit_too(tmp_path, region_header):
+    _download(tmp_path)
+    with pytest.raises(ValueError, match="km2"):
+        pick.check_import({"name": "eifel", "bounds": [6.0, 49.0, 7.0, 50.0], "region": REGION}, tmp_path)
+
+
+def test_an_area_outside_the_region_is_refused(tmp_path, region_header):
+    _download(tmp_path)
+    with pytest.raises(ValueError, match="not inside the region"):
+        pick.check_import({"name": "koblenz", "bounds": [3.0, 51.0, 3.1, 51.05], "region": REGION}, tmp_path)
+
+
+def test_downloaded_regions_are_listed_with_their_extent(tmp_path, region_header):
+    _download(tmp_path)
+    _download(tmp_path, "europe/germany/saarland")
+    listed = pick.cached_regions(tmp_path)
+    assert [r["region"] for r in listed] == [REGION, "europe/germany/saarland"]
+    assert listed[0]["bounds"] == REGION_BOX
+    assert listed[0]["size"] == 3
+
+
+def test_a_region_whose_header_cannot_be_read_is_still_listed(tmp_path, monkeypatch):
+    def unreadable(file):
+        raise ValueError("no osmium")
+    monkeypatch.setattr(pick, "header_bounds", unreadable)
+    _download(tmp_path)
+    assert pick.cached_regions(tmp_path)[0]["bounds"] is None
+
+
+def test_the_geofabrik_index_is_read_from_the_cache(tmp_path):
+    cache = tmp_path / "index.json"
+    cache.write_text(json.dumps({"features": [
+        {"properties": {"id": "rheinland-pfalz", "name": "Rheinland-Pfalz", "urls": {"pbf":
+            "https://download.geofabrik.de/europe/germany/rheinland-pfalz/rheinland-pfalz-latest.osm.pbf"}}},
+        {"properties": {"id": "germany", "name": "Germany", "urls": {"pbf":
+            "https://download.geofabrik.de/europe/germany-latest.osm.pbf"}}},
+        {"properties": {"id": "no-file", "name": "No file", "urls": {}}},
+    ]}))
+    assert pick.geofabrik_regions(cache) == [
+        {"id": "europe/germany", "name": "Germany"},
+        {"id": REGION, "name": "Rheinland-Pfalz"}]
 
 
 def _wait(job):
@@ -172,6 +265,28 @@ def test_a_failed_import_deletes_the_folder_it_created(tmp_path):
     _wait(job)
     assert job.returncode == 1
     assert not (tmp_path / "bad2").exists()
+
+
+def test_a_region_import_tells_the_importer_which_file_to_cut(tmp_path, fake_importer, region_header):
+    _download(tmp_path)
+    picker = pick.Picker(tmp_path, fake_importer)
+    job = picker.start_import({"name": "eifel", "bounds": EIFEL, "region": REGION})
+    _wait(job)
+    assert job.lines == [f"importing eifel --region {REGION} --bbox 6.9 50.33 6.96 50.37"]
+
+
+def test_a_download_job_only_downloads(tmp_path, fake_importer):
+    picker = pick.Picker(tmp_path, fake_importer)
+    job = picker.start_download({"region": f"https://download.geofabrik.de/{REGION}-latest.osm.pbf", "refresh": True})
+    _wait(job)
+    assert job.kind == "download"
+    assert job.lines == [f"importing --region {REGION} --download-only --refresh"]
+
+
+@pytest.mark.parametrize("payload", [None, {}, {"region": 3}, {"region": "../../etc"}])
+def test_a_download_needs_a_real_region(tmp_path, fake_importer, payload):
+    with pytest.raises(ValueError):
+        pick.Picker(tmp_path, fake_importer).start_download(payload)
 
 
 def test_only_one_import_runs_at_a_time(tmp_path):
@@ -233,6 +348,24 @@ def test_import_endpoint_reports_the_job(server):
     assert body["lines"] == ["importing koblenz --bbox 7.56 50.34 7.6 50.36"]
     status, body = _request(base + "/api/job?since=1")
     assert body["lines"] == []
+
+
+def test_regions_endpoint_and_state(server, monkeypatch):
+    base, _ = server
+    monkeypatch.setattr(pick, "geofabrik_regions", lambda: [{"id": REGION, "name": "Rheinland-Pfalz"}])
+    assert _request(base + "/api/regions") == (200, [{"id": REGION, "name": "Rheinland-Pfalz"}])
+    _, state = _request(base + "/api/state")
+    assert state["regions"] == []
+    assert state["limits"]["region_max_km2"] == 100
+
+
+def test_download_endpoint(server):
+    base, picker = server
+    status, body = _request(base + "/api/download", {"region": REGION})
+    assert status == 200 and body["kind"] == "download" and body["name"] == REGION
+    _wait(picker.job)
+    status, body = _request(base + "/api/download", {"region": "nope nope"})
+    assert status == 400
 
 
 def test_import_endpoint_rejects_a_bad_request(server):
