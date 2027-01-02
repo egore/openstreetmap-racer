@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Pick a location - OpenStreetMap Racer</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+      integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+        integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<style>
+  html, body { height: 100%; margin: 0; font: 14px system-ui, sans-serif; }
+  body { display: flex; }
+  #side { width: 340px; padding: 14px; box-sizing: border-box; overflow-y: auto;
+          background: #f6f6f4; border-right: 1px solid #ccc; }
+  #map { flex: 1; }
+  h1 { font-size: 17px; margin: 0 0 10px; }
+  h2 { font-size: 13px; margin: 16px 0 6px; text-transform: uppercase; color: #555; }
+  input[type=text] { width: 100%; box-sizing: border-box; padding: 6px; }
+  button { padding: 6px 10px; margin: 4px 4px 0 0; cursor: pointer; }
+  button.primary { background: #2a7a3b; color: #fff; border: 0; border-radius: 3px; font-weight: 600; }
+  button:disabled { opacity: .5; cursor: default; }
+  .row { display: flex; gap: 4px; }
+  .row input { flex: 1; }
+  #selection { font-variant-numeric: tabular-nums; }
+  #warning { color: #a15c00; }
+  #error { color: #b00020; }
+  #log { background: #1e1e1e; color: #ddd; padding: 8px; height: 180px; overflow: auto;
+         font: 11px ui-monospace, monospace; white-space: pre-wrap; margin: 6px 0 0; }
+  small { color: #666; }
+  .leaflet-container.drawing { cursor: crosshair; }
+</style>
+</head>
+<body>
+<div id="side">
+  <h1>Pick a location</h1>
+  <small>Shift-drag on the map to select an area, or use the buttons below.</small>
+
+  <h2>Find</h2>
+  <div class="row">
+    <input id="search" type="text" placeholder="Place name">
+    <button id="searchGo">Go</button>
+  </div>
+  <div class="row" style="margin-top:4px">
+    <input id="paste" type="text" placeholder="openstreetmap.org link or minlon,minlat,maxlon,maxlat">
+    <button id="pasteGo">Use</button>
+  </div>
+
+  <h2>Area</h2>
+  <button id="draw">Draw area</button>
+  <button id="view">Use current view</button>
+  <p id="selection">Nothing selected.</p>
+  <p id="warning"></p>
+
+  <h2>Import</h2>
+  <input id="name" type="text" placeholder="name, e.g. koblenz" autocomplete="off">
+  <button id="import" class="primary" disabled>Import</button>
+  <p id="error"></p>
+  <pre id="log" hidden></pre>
+  <p id="result"></p>
+
+  <h2>Imported</h2>
+  <div id="locations"><small>none yet</small></div>
+  <p><small>Map data &copy; OpenStreetMap contributors (ODbL), elevation Copernicus
+  DEM GLO-30. Import downloads the map and 30 m terrain and can take a few minutes.</small></p>
+</div>
+<div id="map"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const map = L.map('map', {boxZoom: false}).setView([50.44068, 7.66688], 14);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  maxZoom: 19,
+  attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+}).addTo(map);
+
+let limits = {warn_km2: 10, max_km2: 25};
+let bounds = null;              // [minlon, minlat, maxlon, maxlat]
+let rectangle = null;
+let drawMode = false;
+let nameEdited = false;
+let importing = false;
+const existing = L.layerGroup().addTo(map);
+
+async function api(path, body) {
+  const response = await fetch(path, body === undefined ? {} : {
+    method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || response.statusText);
+  return data;
+}
+
+function areaKm2(b) {
+  const mid = (b[1] + b[3]) / 2 * Math.PI / 180;
+  return (b[2] - b[0]) * 111.32 * Math.cos(mid) * (b[3] - b[1]) * 111.32;
+}
+
+function slug(text) {
+  return text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64);
+}
+
+function setBounds(b, fit) {
+  bounds = b.map(v => Math.round(v * 1e5) / 1e5);
+  if (rectangle) rectangle.remove();
+  rectangle = L.rectangle([[bounds[1], bounds[0]], [bounds[3], bounds[2]]],
+                          {color: '#d33', weight: 2, fillOpacity: 0.1}).addTo(map);
+  if (fit) map.fitBounds(rectangle.getBounds(), {maxZoom: 16, padding: [40, 40]});
+  const area = areaKm2(bounds);
+  $('selection').textContent = `${bounds.join(', ')} - ${area.toFixed(2)} km\u00b2`;
+  $('warning').textContent = area > limits.max_km2
+    ? `Too large: at most ${limits.max_km2} km\u00b2 can be imported.`
+    : area > limits.warn_km2
+      ? `Large: above ~${limits.warn_km2} km\u00b2 the game gets slow to load.` : '';
+  refreshImport();
+}
+
+function refreshImport() {
+  $('import').disabled = importing || !bounds || !$('name').value.trim()
+    || areaKm2(bounds) > limits.max_km2;
+}
+
+function suggestName(text) {
+  if (!nameEdited) { $('name').value = slug(text); refreshImport(); }
+}
+
+function setDrawMode(on) {
+  drawMode = on;
+  map.getContainer().classList.toggle('drawing', on);
+  $('draw').textContent = on ? 'Cancel drawing' : 'Draw area';
+}
+
+let corner = null;
+let dragRect = null;
+function finishDrag(e) {
+  if (!corner) return;
+  const a = corner, b = e.latlng;
+  corner = null;
+  map.dragging.enable();
+  if (dragRect) { dragRect.remove(); dragRect = null; }
+  setDrawMode(false);
+  const box = [Math.min(a.lng, b.lng), Math.min(a.lat, b.lat), Math.max(a.lng, b.lng), Math.max(a.lat, b.lat)];
+  if (box[2] - box[0] > 1e-5 && box[3] - box[1] > 1e-5) setBounds(box, false);
+}
+map.on('mousedown', e => {
+  if (!drawMode && !e.originalEvent.shiftKey) return;
+  corner = e.latlng;
+  map.dragging.disable();
+  dragRect = L.rectangle([corner, corner], {color: '#d33', weight: 1, dashArray: '4'}).addTo(map);
+});
+map.on('mousemove', e => { if (corner) dragRect.setBounds([corner, e.latlng]); });
+map.on('mouseup', finishDrag);
+
+$('draw').onclick = () => setDrawMode(!drawMode);
+$('view').onclick = () => {
+  const v = map.getBounds();
+  setBounds([v.getWest(), v.getSouth(), v.getEast(), v.getNorth()], false);
+};
+$('name').oninput = () => { nameEdited = true; refreshImport(); };
+
+async function usePaste() {
+  $('error').textContent = '';
+  try {
+    const r = await api('/api/parse', {text: $('paste').value});
+    if (r.bounds) setBounds(r.bounds, true);
+    else map.setView(r.center, r.zoom);
+  } catch (e) { $('error').textContent = e.message; }
+}
+$('pasteGo').onclick = usePaste;
+$('paste').onkeydown = e => { if (e.key === 'Enter') usePaste(); };
+
+async function search() {
+  const q = $('search').value.trim();
+  if (!q) return;
+  $('error').textContent = '';
+  try {
+    const r = await (await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=1&q='
+      + encodeURIComponent(q))).json();
+    if (!r.length) throw new Error('nothing found for "' + q + '"');
+    const bb = r[0].boundingbox.map(Number);      // south, north, west, east
+    map.fitBounds([[bb[0], bb[2]], [bb[1], bb[3]]], {maxZoom: 16});
+    suggestName(q.split(',')[0]);
+  } catch (e) { $('error').textContent = e.message; }
+}
+$('searchGo').onclick = search;
+$('search').onkeydown = e => { if (e.key === 'Enter') search(); };
+
+function showLocations(list) {
+  existing.clearLayers();
+  $('locations').innerHTML = list.length ? '' : '<small>none yet</small>';
+  for (const loc of list) {
+    const item = document.createElement('div');
+    item.textContent = loc.name;
+    $('locations').appendChild(item);
+    if (loc.bounds) {
+      L.rectangle([[loc.bounds[1], loc.bounds[0]], [loc.bounds[3], loc.bounds[2]]],
+                  {color: '#555', weight: 1, fillOpacity: 0.05, interactive: false})
+        .bindTooltip(loc.name, {sticky: true}).addTo(existing);
+    }
+  }
+}
+
+$('import').onclick = async () => {
+  $('error').textContent = '';
+  $('result').textContent = '';
+  try {
+    const job = await api('/api/import', {name: $('name').value.trim(), bounds});
+    $('log').hidden = false;
+    $('log').textContent = '';
+    importing = true;
+    refreshImport();
+    follow(job.name, 0);
+  } catch (e) { $('error').textContent = e.message; }
+};
+
+async function follow(name, since) {
+  let job;
+  try { job = await api('/api/job?since=' + since); }
+  catch (e) { setTimeout(() => follow(name, since), 2000); return; }
+  if (job.lines.length) {
+    const log = $('log');
+    log.textContent += job.lines.join('\n') + '\n';
+    log.scrollTop = log.scrollHeight;
+  }
+  if (job.running) { setTimeout(() => follow(name, job.next), 1000); return; }
+  importing = false;
+  if (job.returncode === 0) {
+    $('result').textContent = `Imported "${name}". Choose it in the game's MAP menu.`;
+    $('name').value = '';
+    nameEdited = false;
+  } else {
+    $('error').textContent = 'The import failed, see the log.';
+  }
+  const state = await api('/api/state');
+  showLocations(state.locations);
+  refreshImport();
+}
+
+(async () => {
+  const state = await api('/api/state');
+  limits = state.limits;
+  showLocations(state.locations);
+  if (state.job && state.job.running) {
+    importing = true;
+    $('log').hidden = false;
+    follow(state.job.name, 0);
+  }
+})();
+</script>
+</body>
+</html>

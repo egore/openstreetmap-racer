@@ -125,9 +125,9 @@ There are two ways to supply map data, and the game auto-detects which is presen
 3. Click "Export" to download a `.osm` file
 4. Place the file at `data/map.osm`
 
-Alternatively, use [JOSM](https://josm.openstreetmap.de/) for larger exports, or the Overpass API:
+Alternatively, use [JOSM](https://josm.openstreetmap.de/) for larger exports, or the OpenStreetMap API:
 ```
-https://overpass-api.de/api/map?bbox=8.46,49.48,8.48,49.49
+https://api.openstreetmap.org/api/0.6/map?bbox=8.46,49.48,8.48,49.49
 ```
 
 The whole file is parsed into memory at startup, so this works well up to ~10 km².
@@ -177,9 +177,17 @@ the baker and the renderer can't disagree about where a feature lands.
 
 **C) Import a location with one command (map, terrain and checks)**
 
+To select the area on a map instead of typing coordinates, run
+`uv run tools/pick_location.py`. It opens a page in the browser where you
+shift-drag the area (or paste the `openstreetmap.org/export` link or its
+`minlon,minlat,maxlon,maxlat` box), name it and press **Import**. It runs the
+importer described below and shows its progress; areas above 25 km² are
+refused. Already imported locations are outlined on the map.
+
 `tools/import_location.py` does the whole job for a place you want to drive:
-it fetches the OSM extract from the Overpass API (trying a few public mirrors,
-as the main instance often rejects requests when busy), downloads the
+it fetches the OSM extract from the Overpass API (the same data as the export
+page, trying a few public mirrors as the main instance often rejects requests
+when busy), downloads the
 Copernicus GLO-30 tiles the area needs, bakes and median-smooths the DEM, and
 checks the result with `tools/validate_map.py`:
 
@@ -403,6 +411,8 @@ The Python tools have pytest suites next to them, run with uv like the tools:
 ```sh
 uv run tools/test_bake_osm_tiles.py
 uv run tools/test_validate_map.py
+uv run tools/test_pick_location.py
+uv run tools/test_import_location.py
 ```
 
 `test_polygon_utils.gd` pins the winding-order logic in `PolygonUtils` — the

@@ -12,7 +12,7 @@ Run from the project root:
 
 Creates locations/<name>/ containing:
 
-    map.osm        OpenStreetMap extract (Overpass API)
+    map.osm        OpenStreetMap extract (Overpass API, like the export page)
     map.dem.png    heightmap baked from Copernicus GLO-30 (tools/bake_dem.py)
     map.dem.json   heightmap metadata
     location.json  name, bounds, sources, smoothing and validation summary
@@ -37,6 +37,7 @@ import math
 import shutil
 import subprocess
 import sys
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -70,17 +71,47 @@ def fetch(url: str, dest: Path) -> Path:
     return dest
 
 
+def overpass_query(bounds: tuple[float, float, float, float]) -> str:
+    """The Overpass QL for what openstreetmap.org's "map call" (the export
+    page) returns: the nodes in `bounds`, the ways and relations through them
+    and the nodes of those ways. Not the members of the relations: a single
+    boundary or route relation would pull in a whole region."""
+    min_lon, min_lat, max_lon, max_lat = bounds
+    return (
+        f"[out:xml][timeout:180][bbox:{min_lat},{min_lon},{max_lat},{max_lon}];"
+        "node->.n;way(bn.n)->.w;(rel(bn.n);rel(bw.w);)->.r;"
+        "(.n;.w;.r;node(w.w););out meta;")
+
+
+def post_overpass(host: str, query: str, dest: Path) -> Path:
+    """Run `query` on one Overpass mirror and store the answer in `dest`."""
+    url = f"https://{host}/api/interpreter"
+    print(f"querying {url}")
+    request = urllib.request.Request(
+        url, data=urllib.parse.urlencode({"data": query}).encode(), headers=USER_AGENT)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with urllib.request.urlopen(request, timeout=300) as response, open(dest, "wb") as out:
+        shutil.copyfileobj(response, out)
+    with open(dest, "rb") as answer:
+        answer.seek(max(dest.stat().st_size - 2000, 0))
+        tail = answer.read().decode("utf-8", "replace")
+    # A query that ran out of time or memory is answered with 200 and a remark.
+    if "<remark>" in tail and "error" in tail:
+        raise RuntimeError(tail[tail.index("<remark>"):].split("</remark>")[0][8:].strip())
+    print(f"  {dest.stat().st_size / 1e6:.1f} MB -> {dest}")
+    return dest
+
+
 def fetch_osm(bounds: tuple[float, float, float, float], dest: Path) -> Path:
     """The OSM extract for `bounds`, from the first Overpass mirror that answers."""
     if dest.exists() and dest.stat().st_size > MIN_OSM_BYTES:
         print(f"cached: {dest.name}")
         return dest
-    min_lon, min_lat, max_lon, max_lat = bounds
+    query = overpass_query(bounds)
     last_error: Exception | None = None
     for host in OVERPASS_HOSTS:
-        url = f"https://{host}/api/map?bbox={min_lon},{min_lat},{max_lon},{max_lat}"
         try:
-            return fetch(url, dest)
+            return post_overpass(host, query, dest)
         except Exception as exc:  # 429/502/504 when a mirror is at capacity
             print(f"{host} failed ({exc}); trying the next mirror")
             last_error = exc
