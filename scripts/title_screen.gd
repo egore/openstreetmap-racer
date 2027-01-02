@@ -217,7 +217,7 @@ func _build_ui() -> void:
 	menu.add_child(quit_button)
 
 	var controls := InterfaceTheme.label(
-		"WASD  DRIVE     SPACE  HANDBRAKE     R  RECOVER     T  CAMERA     N  DESTINATION     ESC  PAUSE / OPTIONS",
+		"WASD  DRIVE     SPACE  HANDBRAKE     R  RECOVER     T  CAMERA     N  DESTINATION     M  MAP     ESC  PAUSE / OPTIONS",
 		12, InterfaceTheme.MUTED)
 	controls.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_LEFT)
 	controls.offset_left = 72

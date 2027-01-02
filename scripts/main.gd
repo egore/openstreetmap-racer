@@ -261,6 +261,10 @@ func _process(delta: float) -> void:
 		return
 	if _navigation != null:
 		_navigation.update(car.global_position)
+	# The map fills the screen for as long as M is held.
+	var minimap: Minimap = $HUD/Minimap
+	minimap.set_expanded(Input.is_action_pressed("expand_map") and not get_tree().paused \
+			and (_run == null or not _run.owns_screen()))
 	# The results card, and a replay of the run, own the screen (and the pause)
 	# until they are dismissed.
 	if _run != null and _run.owns_screen():
@@ -292,6 +296,7 @@ func _process(delta: float) -> void:
 ##   P   save a screenshot (see scripts/screenshot.gd)
 ##   T   cycle chase -> isometric -> top-down camera (see top_down_camera.gd)
 ##   N   free drive: plan a new destination with turn-by-turn directions
+##   M   hold to expand the minimap to fullscreen
 func _unhandled_key_input(event: InputEvent) -> void:
 	var key := event as InputEventKey
 	if key == null or not key.pressed or key.echo:
@@ -370,6 +375,8 @@ func _take_screenshot() -> void:
 func _set_paused(paused: bool) -> void:
 	get_tree().paused = paused
 	pause_menu.visible = paused
+	if paused:
+		$HUD/Minimap.collapse_now()
 	# Silence the car audio immediately so the engine doesn't drone through the
 	# menu. Un-muting lets the sounds restart naturally on the next physics frame.
 	car.set_engine_muted(paused)

@@ -345,6 +345,7 @@ the download cache `locations/.cache/*`); add any new data folder there too.
   driving cleanly (about two seconds before things went wrong)
 - **T** — Cycle the camera: chase → isometric → top-down → chase
 - **N** — Free drive: plan a new destination with turn-by-turn directions
+- **M** — Hold to expand the minimap to fullscreen
 - **P** — Save a screenshot
 - **Escape** — Pause / resume (frees the mouse for the menu)
 - **F3** — Toggle the frame tracer (prints slow main-thread spans)

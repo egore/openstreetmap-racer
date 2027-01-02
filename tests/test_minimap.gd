@@ -58,3 +58,65 @@ func test_north_direction_matches_world_to_minimap_convention() -> void:
 		var dir := Minimap.north_screen_direction(car_angle)
 		assert_float(dir.distance_to(expected)).override_failure_message(
 			"north direction matches _world_to_minimap at %d deg" % deg).is_less(0.0001)
+
+
+func test_rim_distance_of_a_circle_is_its_radius() -> void:
+	var half := Vector2(110, 110)
+	for deg: int in range(0, 360, 20):
+		var rim := Minimap._rim_distance(Vector2.from_angle(deg_to_rad(deg)), half, 110.0)
+		assert_float(rim).override_failure_message(
+			"circle rim at %d deg" % deg).is_equal_approx(110.0, 0.01)
+
+
+func test_rim_distance_of_a_rectangle_reaches_its_edges_and_corners() -> void:
+	var half := Vector2(960, 540)
+	assert_float(Minimap._rim_distance(Vector2.RIGHT, half, 0.0)).is_equal_approx(960.0, 0.01)
+	assert_float(Minimap._rim_distance(Vector2.UP, half, 0.0)).is_equal_approx(540.0, 0.01)
+	assert_float(Minimap._rim_distance(half.normalized(), half, 0.0)).is_equal_approx(half.length(), 0.01)
+
+
+func test_box_distance_is_negative_inside_and_positive_outside() -> void:
+	var half := Vector2(100, 50)
+	assert_float(Minimap._box_distance(Vector2.ZERO, half, 10.0)).is_less(0.0)
+	assert_float(Minimap._box_distance(Vector2(120, 0), half, 10.0)).is_equal_approx(20.0, 0.001)
+	# A rounded corner cuts the box short of the square corner.
+	assert_float(Minimap._box_distance(half, half, 10.0)).is_greater(0.0)
+
+
+func test_corner_map_shows_exactly_the_map_radius() -> void:
+	var minimap: Minimap = auto_free(Minimap.new())
+	minimap.size = Vector2(220, 220)
+	assert_float(minimap._world_reach()).is_equal_approx(minimap.map_radius, 0.001)
+	assert_float(minimap._view_scale()).is_equal_approx(110.0 / minimap.map_radius, 0.0001)
+
+
+func test_fullscreen_map_shows_its_reach_in_the_corners() -> void:
+	var minimap: Minimap = auto_free(Minimap.new())
+	minimap.size = Vector2(1920, 1080)
+	minimap._expansion = 1.0
+	assert_float(minimap._corner_radius()).is_equal_approx(0.0, 0.0001)
+	assert_float(minimap._world_reach()).is_equal_approx(Minimap.FULL_REACH, 0.001)
+	assert_float(minimap._view_scale() * Minimap.FULL_REACH).is_equal_approx(Vector2(960, 540).length(), 0.01)
+
+
+func test_reach_grows_monotonically_while_expanding() -> void:
+	var minimap: Minimap = auto_free(Minimap.new())
+	var last := 0.0
+	for i: int in 11:
+		minimap._expansion = i / 10.0
+		var reach := minimap._world_reach()
+		assert_float(reach).is_greater_equal(last)
+		last = reach
+
+
+func test_holding_the_key_opens_and_releasing_closes_it() -> void:
+	var minimap: Minimap = auto_free(Minimap.new())
+	add_child(minimap)
+	minimap.set_expanded(true)
+	minimap._process(Minimap.EXPAND_TIME / 2.0)
+	assert_float(minimap.get_expansion()).is_between(0.01, 0.99)
+	minimap._process(Minimap.EXPAND_TIME)
+	assert_float(minimap.get_expansion()).is_equal(1.0)
+	minimap.set_expanded(false)
+	minimap._process(Minimap.COLLAPSE_TIME * 2.0)
+	assert_float(minimap.get_expansion()).is_equal(0.0)
